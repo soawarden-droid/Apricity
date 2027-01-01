@@ -1,8 +1,10 @@
 "use strict";
-/* Apricity v4 — Beautiful Days, local-first.
-   Saving is real but on this phone only (IndexedDB). No account, no cloud,
-   no fake sync. Cloud + Muse draft road are later stages (see DESIGN.md). */
-const VERSION = "v4";
+/* Apricity v5 — Muse Writing road.
+   Days save on this phone (IndexedDB). Muse drafts arrive from Zain's private
+   Apricity database through PIN-gated functions; the embedded phone key can
+   only call those functions — it cannot read any table (proven, see road/).
+   Money/Life are still honest doors. */
+const VERSION = "v5";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -82,8 +84,8 @@ async function seedIfNeeded() {
     id: "sample-1", date: kabulToday(), status: "draft", sample: true,
     title: "Sample — your first day page",
     body: "This is a sample, so you can see how Writing looks. Delete it any time.\n\n" +
-      "Coming road (later stage): you tell Muse in chat what happened today — words, voice, or a picture. " +
-      "Muse writes it for you and it arrives here as a Draft. You edit any word, crop the picture, then tap Keep.\n\n" +
+      "Tell Muse in chat what happened today — words, voice, or a picture. " +
+      "Muse writes it for you and it arrives here as a Draft by itself. You edit any word, crop the picture, then tap Keep.\n\n" +
       "You can also write yourself with ＋ New.",
     image: null, caption: "", createdAt: Date.now(), editedAt: Date.now(),
   });
@@ -315,8 +317,10 @@ async function paintWritingList() {
     const pill = w.sample
       ? '<span class="pill sample">Sample</span>'
       : w.status === "kept"
-        ? '<span class="pill kept">Kept</span>'
-        : '<span class="pill draft">Draft</span>';
+        ? '<span class="pill kept">Kept ✓</span>'
+        : w.source === "muse"
+          ? '<span class="pill Muse">From Muse · Draft</span>'
+          : '<span class="pill draft">Draft</span>';
     card.innerHTML = `${thumb}
       <span class="wMeta">
         <span class="wTitle">${esc(w.title || "Untitled day")}</span>
@@ -338,7 +342,7 @@ function setTab(tab, push = true) {
   document.querySelectorAll(".tab").forEach((t) =>
     t.classList.toggle("on", t.dataset.tab === tab));
   showView(tab);
-  if (tab === "writing") paintWritingList();
+  if (tab === "writing") { paintWritingList(); roadCheck(); }
   if (tab === "calendar") paintCalendar();
   if (push) history.pushState({ tab }, "");
 }
@@ -390,6 +394,9 @@ async function saveWriting(status) {
     caption: $("wCaption").value.trim(),
     image: editorImage,
     status,
+    source: existing ? (existing.source || "zain") : "zain",
+    serverId: existing ? (existing.serverId || null) : null,
+    importedHash: existing ? (existing.importedHash || null) : null,
     sample: existing ? !!existing.sample : false,
     createdAt: existing ? existing.createdAt : now,
     editedAt: now,
@@ -400,6 +407,7 @@ async function saveWriting(status) {
   }
   await dbPut("writings", w);
   editorId = w.id;
+  if (status === "kept" && w.serverId) roadAck(w.serverId, "kept", w.title, w.body);
   paintEditorStatus(w.status, w.sample);
   markSaved();
   toast(status === "kept" ? "Kept ✓" : "Draft saved");
@@ -425,7 +433,10 @@ function bindWriting() {
     askConfirm("Delete this writing?",
       "It will be removed from this phone. This cannot be undone.",
       async () => {
+        const gone = await dbGet("writings", editorId);
         await dbDel("writings", editorId);
+        if (gone && gone.serverId && gone.status !== "kept")
+          roadAck(gone.serverId, "discarded", "", "");
         editorId = null;
         markSaved();
         toast("Deleted");
@@ -817,6 +828,182 @@ function bindCalendar() {
   $("dayBack").onclick = () => history.back();
 }
 
+
+/* ---------- Muse Writing road (v5) ----------
+   Private DB functions only. Phone key below is a restricted database role:
+   it can execute apricity_* functions and nothing else — no table reads.
+   Drafts open only with Zain's PIN (setup once) -> token kept on this phone. */
+const ROAD = {
+  host: "ep-sweet-wildflower-bgjfofsk.c-9.eu-central-1.aws.neon.tech",
+  uri: "postgresql://apricity_phone:ZR18lR2tpsXag0GMa1AN1CIwfanhzJrgRr7kxwey@ep-sweet-wildflower-bgjfofsk.c-9.eu-central-1.aws.neon.tech/neondb?sslmode=require",
+};
+async function roadRpc(fn, params) {
+  const ctl = new AbortController();
+  const to = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await fetch("https://" + ROAD.host + "/sql", {
+      method: "POST", signal: ctl.signal,
+      headers: { "Content-Type": "text/plain", "Neon-Connection-String": ROAD.uri }, // text/plain: Neon CORS preflight allows its header, not content-type
+      body: JSON.stringify({
+        query: "select " + fn + "(" + params.map((_, i) => "$" + (i + 1)).join(",") + ") as r",
+        params,
+      }),
+    });
+    if (!r.ok) throw new Error("road " + r.status);
+    const d = await r.json();
+    return d.rows[0].r;
+  } finally { clearTimeout(to); }
+}
+const roadHash = (t) => { let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return String(h); };
+let roadBusy = false;
+async function roadToken() {
+  const m = await dbGet("meta", "roadToken");
+  return m ? m.value : null;
+}
+async function roadAck(serverId, action, title, body) {
+  try {
+    const tok = await roadToken();
+    if (tok) await roadRpc("apricity_ack", [tok, serverId, action, title || "", body || ""]);
+  } catch (e) { /* offline: local Keep still counts; next fetch reconciles */ }
+}
+async function roadMerge(drafts) {
+  let added = 0;
+  for (const d of drafts) {
+    const localId = "srv-" + d.id;
+    const local = await dbGet("writings", localId);
+    const hash = roadHash((d.title || "") + "\n" + (d.body || ""));
+    if (!local) {
+      if (d.status === "kept") continue; // kept on another phone; not re-added here
+      await dbPut("writings", {
+        id: localId, serverId: d.id, source: "muse", date: d.date,
+        title: d.title || "", body: d.body || "", caption: "", image: null,
+        status: "draft", sample: false, importedHash: hash,
+        createdAt: (d.updatedAt || 0) * 1000 || Date.now(), editedAt: Date.now(),
+      });
+      added++;
+    } else if (local.status !== "kept" && local.importedHash !== hash) {
+      const untouched = roadHash((local.title || "") + "\n" + (local.body || "")) === local.importedHash;
+      if (untouched) {
+        // Muse corrected its own draft before Zain touched it: update in place.
+        await dbPut("writings", { ...local, title: d.title || "", body: d.body || "",
+          date: d.date, importedHash: hash, editedAt: Date.now() });
+      } else {
+        // Zain edited his copy: never overwrite. New Muse words sit beside it.
+        const besideId = localId + "-v" + (d.updatedAt || Date.now());
+        if (!(await dbGet("writings", besideId))) {
+          await dbPut("writings", {
+            id: besideId, serverId: d.id, source: "muse", date: d.date,
+            title: d.title || "", body: d.body || "", caption: "", image: null,
+            status: "draft", sample: false, importedHash: hash,
+            createdAt: Date.now(), editedAt: Date.now(),
+          });
+          added++;
+        }
+      }
+    }
+  }
+  return added;
+}
+function roadCard(html) {
+  const c = $("roadCard");
+  if (!html) { c.classList.add("hidden"); c.innerHTML = ""; return; }
+  c.innerHTML = html;
+  c.classList.remove("hidden");
+}
+async function roadPaintCard() {
+  const tok = await roadToken();
+  if (tok) {
+    roadCard('<p class="roadState" style="margin:0">🌻 <b>Muse road connected.</b> ' +
+      'Tell Muse about your day — the Draft arrives here by itself.</p>');
+    return;
+  }
+  let setupDone = null;
+  try { setupDone = (await roadRpc("apricity_ping", [])).setupDone; } catch (e) { /* offline */ }
+  if (setupDone === null) {
+    roadCard('<h3>🌻 Muse Writing road</h3><p class="note">No internet right now. ' +
+      'Open Apricity again when internet is back to connect.</p>');
+    return;
+  }
+  if (!setupDone) {
+    roadCard('<h3>🌻 Connect Muse drafts</h3>' +
+      '<p class="note">One time only. Enter the setup code Muse gave you, and choose your 6-digit PIN. ' +
+      'After this, Muse drafts arrive here by themselves — no copy-paste.</p>' +
+      '<label class="field"><span>Setup code</span>' +
+      '<input id="roadCode" type="text" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX"></label>' +
+      '<label class="field"><span>Your 6-digit PIN</span>' +
+      '<input id="roadPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••••"></label>' +
+      '<button id="roadSetupBtn" type="button" class="primaryBtn">Connect</button>' +
+      '<p id="roadMsg" class="note"></p>');
+    $("roadSetupBtn").onclick = async () => {
+      const code = $("roadCode").value.trim().toUpperCase();
+      const pin = $("roadPin").value.trim();
+      $("roadMsg").textContent = "Connecting…";
+      try {
+        const r = await roadRpc("apricity_setup", [code, pin]);
+        if (r.ok) {
+          await dbPut("meta", { key: "roadToken", value: r.token });
+          toast("Muse road connected 🌻");
+          await roadCheck(true);
+        } else {
+          $("roadMsg").textContent = r.error === "wrong-code" ? "That setup code is not right. Check it and try again."
+            : r.error === "pin-must-be-6-digits" ? "PIN must be exactly 6 numbers."
+            : r.error === "locked" ? "Too many tries. Wait " + Math.ceil((r.retrySecs || 60) / 60) + " minute(s), then try again."
+            : "Could not connect (" + r.error + ").";
+        }
+      } catch (e) { $("roadMsg").textContent = "No internet. Try again when internet is back."; }
+    };
+  } else {
+    roadCard('<h3>🌻 Muse drafts</h3>' +
+      '<p class="note">Enter your PIN once on this phone. Drafts then arrive here by themselves.</p>' +
+      '<label class="field"><span>Your 6-digit PIN</span>' +
+      '<input id="roadPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••••"></label>' +
+      '<button id="roadLoginBtn" type="button" class="primaryBtn">Open drafts</button>' +
+      '<p id="roadMsg" class="note"></p>');
+    $("roadLoginBtn").onclick = async () => {
+      $("roadMsg").textContent = "Opening…";
+      try {
+        const r = await roadRpc("apricity_login", [$("roadPin").value.trim()]);
+        if (r.ok) {
+          await dbPut("meta", { key: "roadToken", value: r.token });
+          toast("Muse road connected 🌻");
+          await roadCheck(true);
+        } else {
+          $("roadMsg").textContent = r.error === "wrong-pin" ? "That PIN is not right."
+            : r.error === "locked" ? "Too many tries. Wait " + Math.ceil((r.retrySecs || 60) / 60) + " minute(s)."
+            : "Could not open (" + r.error + ").";
+        }
+      } catch (e) { $("roadMsg").textContent = "No internet. Try again when internet is back."; }
+    };
+  }
+}
+async function roadCheck(force) {
+  if (roadBusy) return;
+  roadBusy = true;
+  try {
+    await roadPaintCard();
+    const tok = await roadToken();
+    if (!tok) return;
+    const r = await roadRpc("apricity_fetch", [tok]);
+    if (!r.ok) { // token revoked/expired: ask PIN again, local data untouched
+      await dbDel("meta", "roadToken");
+      await roadPaintCard();
+      return;
+    }
+    const added = await roadMerge(r.drafts || []);
+    if (added > 0) {
+      toast(added === 1 ? "New Draft from Muse 🌻" : added + " new Drafts from Muse 🌻");
+      if (currentTab === "writing") paintWritingList();
+    }
+  } catch (e) { /* offline: drafts already on phone stay; next open/online retries */ }
+  finally { roadBusy = false; }
+}
+function bindRoad() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") roadCheck();
+  });
+  window.addEventListener("online", () => roadCheck());
+}
+
 /* ---------- Install + automatic updates ----------
    Install: real beforeinstallprompt only; iOS gets an honest
    Add-to-Home-Screen hint (no fake button). Hides when installed.
@@ -992,10 +1179,11 @@ function bindNav() {
     await seedIfNeeded();
     await refreshHabits();
     bindToday(); bindHabitsSheet(); bindWriting(); bindCrop(); bindCalendar();
-    bindInstall(); bindMenu(); bindNav();
+    bindInstall(); bindMenu(); bindNav(); bindRoad();
     await loadDay(kabulToday());
     history.replaceState({ tab: "today" }, "");
     setupServiceWorker();
+    roadCheck();
   } catch (err) {
     $("saveState").textContent = "Saving could not start on this browser";
     console.error(err);

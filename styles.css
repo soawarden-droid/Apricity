@@ -282,3 +282,15 @@ input[type=range]{width:100%; accent-color:var(--gold); height:36px}
   .dayBody{color:#e2e2e2}
   #toast{background:#f2f2f2; color:#111}
 }
+
+/* v5 Muse Writing road */
+.roadCard{border:1px solid var(--gold); background:var(--goldSoft); border-radius:18px;
+  padding:16px; margin:14px 0 4px}
+.roadCard h3{font-size:16px}
+.roadCard .field{margin-top:10px}
+.roadCard input{width:100%; padding:12px 14px; border:1px solid var(--line);
+  border-radius:12px; background:#fff; font-size:16px}
+.roadCard .primaryBtn{width:100%; margin-top:12px; padding:13px}
+.roadState{font-size:13px; color:var(--muted); margin:10px 2px 0}
+.roadState b{color:var(--ok)}
+.pill.Muse{background:#111; color:#f5c542}

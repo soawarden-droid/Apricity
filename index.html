@@ -113,7 +113,7 @@
         <input id="tomorrowStep" type="text" placeholder="One step, not ten…" autocomplete="off">
       </label>
 
-      <p class="footNote">Saved on this phone. Cloud account comes in a later stage — export a backup from the Z menu.</p>
+      <p class="footNote">Saved on this phone. Muse drafts wait in Writing — export a backup from the Z menu.</p>
     </section>
 
     <!-- WRITING -->
@@ -121,10 +121,11 @@
       <div class="sectionHead big">
         <div>
           <h1>Writing</h1>
-          <p class="sub">Write your day here, with its picture. Later stage: tell Muse what happened and its Draft arrives here for you to edit and Keep.</p>
+          <p class="sub">Tell Muse what happened today — its Draft arrives here by itself. Edit any word, then tap Keep. You can also write yourself.</p>
         </div>
         <button id="newWritingBtn" type="button" class="primaryBtn">＋ New</button>
       </div>
+      <div id="roadCard" class="roadCard hidden"></div>
       <div id="writingList"></div>
       <p id="writingEmpty" class="empty hidden">No writing yet.<br>Your first day page starts with ＋ New.</p>
     </section>
@@ -233,7 +234,7 @@
       </div>
     </section>
 
-    <footer id="versionFoot">Apricity · v4 · Beautiful Days</footer>
+    <footer id="versionFoot">Apricity · v5 · Muse Writing road</footer>
   </main>
 
   <nav id="tabbar" aria-label="Sections">
@@ -289,8 +290,8 @@
 </div>
 
 <div id="menuSheet" class="sheet hidden" role="dialog" aria-modal="true">
-  <h3>Apricity · v4</h3>
-  <p class="note">Apricity saves on this phone only (IndexedDB). No account yet, no cloud yet — that is a later stage, named honestly. Export a backup so your days are safe.</p>
+  <h3>Apricity · v5</h3>
+  <p class="note">Your days save on this phone (IndexedDB). Muse drafts arrive through your private Writing road — only your PIN opens them. Export a backup so your days are safe.</p>
   <button id="exportBtn" type="button" class="softBtn wide">Export backup (JSON)</button>
   <button id="menuCloseBtn" type="button" class="softBtn wide">Close</button>
 </div>
