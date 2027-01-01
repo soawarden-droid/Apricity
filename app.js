@@ -1,10 +1,11 @@
 "use strict";
-/* Apricity v7 — Writing is a real notebook: one day = one spread.
+/* Apricity v8 — Writing is a real notebook: clean paper, tiny editor,
+   full-screen pages. One day = one spread.
    Days save on this phone (IndexedDB). Angi drafts arrive from Zain's private
    Apricity database through PIN-gated functions; the embedded phone key can
    only call those functions — it cannot read any table (proven, see road/).
    Money/Life are still honest doors. */
-const VERSION = "v7";
+const VERSION = "v8";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -499,7 +500,7 @@ function bindViewer() {
   }, { passive: true });
 }
 
-/* ---------- Writing — the notebook (v7) ----------
+/* ---------- Writing — the notebook (v8) ----------
    One day = one spread. Writing page faces picture page; on a phone
    they are a facing pair you turn between, wide screens show both.
    365 days are pages, never an endless scroll: turn, or jump.
@@ -512,6 +513,8 @@ let nbDivider = null;          // "YYYY-MM" month divider page, or null
 let nbWritingId = null;        // writing open on the page (null = blank/new)
 let nbDirty = false;
 let nbTurnAnim = "";
+let nbEditing = false;         // clean paper by default; ✎ opens the editor
+let nbFull = false;            // full-screen page (app-level + Fullscreen API)
 const MONTHS = ["January","February","March","April","May","June","July",
   "August","September","October","November","December"];
 function dayOfYear(dateStr) {
@@ -582,32 +585,40 @@ async function paintNotebook() {
         `<figure class="nbPolaroid" data-nb-pic="${i}"><img src="${pic.src}" alt="">
          <figcaption>${esc(pic.caption || "")}</figcaption></figure>`).join("")}</div>`
     : `<p class="nbNoPics">No pictures on this page yet.<br>Memories of the day live here.</p>`;
+  // One beautiful date header — a title that only repeats the date hides.
+  const titleText = w ? (w.title || "") : "";
+  const norm = (x) => x.trim().toLowerCase().replace(/\s+/g, " ");
+  const dupTitle = !!titleText && [weekdayName(nbDate) + ", " + prettyDate(nbDate),
+    prettyDate(nbDate), weekdayName(nbDate) + " " + prettyDate(nbDate)]
+    .some((d) => norm(d) === norm(titleText));
+  const ro = nbEditing ? "" : "readonly";
   wrap.innerHTML = `
   <div class="nbSideTabs">
-    <button id="nbTabWrite" type="button" class="${nbSide === "write" ? "on" : ""}">✎ Writing page</button>
-    <button id="nbTabPics" type="button" class="${nbSide === "pics" ? "on" : ""}">Pictures page${pics.length ? " · " + pics.length : ""}</button>
+    <button id="nbTabWrite" type="button" class="${nbSide === "write" ? "on" : ""}">✎ Writing</button>
+    <button id="nbTabPics" type="button" class="${nbSide === "pics" ? "on" : ""}">Pictures${pics.length ? " · " + pics.length : ""}</button>
   </div>
   <div class="book ${nbTurnAnim}"><div class="spread ${nbSide === "pics" ? "showPics" : ""}">
     <div class="paper writePage">
+      <button type="button" class="nbCorner" data-nb-full aria-label="Full screen">⛶</button>
       <div class="nbDate">${esc(weekdayName(nbDate))}, ${esc(prettyDate(nbDate))}</div>
       <div class="nbDayOf">Day ${doy} of ${diy}${kind ? " · " + kind : ""} · ${status}</div>
       ${chips}
-      <textarea id="nbTitle" class="nbTitle" rows="2" placeholder="Name this day…">${esc(w ? (w.title || "") : "")}</textarea>
-      <textarea id="nbBody" class="nbBody" placeholder="${nbDate > today ? "The plan for this day…" : "What happened this day…"}">${esc(w ? (w.body || "") : "")}</textarea>
-      <div class="nbActions">
-        ${w ? '<button id="nbDelete" type="button" class="nbBtn danger">Delete</button>' : ""}
-        <button id="nbSaveDraft" type="button" class="nbBtn">Save Draft</button>
-        <button id="nbKeep" type="button" class="nbBtn keep">Keep ✓</button>
-      </div>
+      <textarea id="nbTitle" class="nbTitle ${dupTitle && !nbEditing ? "nbTitleDup" : ""}" rows="1" ${ro} placeholder="Name this day…">${esc(titleText)}</textarea>
+      <textarea id="nbBody" class="nbBody" ${ro} placeholder="${nbDate > today ? "The plan for this day…" : "What happened this day…"}">${esc(w ? (w.body || "") : "")}</textarea>
+      ${nbEditing ? `<div class="nbToolbar" role="toolbar" aria-label="Editor">
+        ${w ? '<button id="nbDelete" type="button" class="nbTool danger">Delete</button>' : ""}
+        <button id="nbSaveDraft" type="button" class="nbTool">Save Draft</button>
+        <button id="nbKeep" type="button" class="nbTool keep">Keep ✓</button>
+        <button id="nbDone" type="button" class="nbTool">Done</button>
+      </div>` : '<button id="nbEdit" type="button" class="nbEditPill">✎ Edit</button>'}
       <div class="nbPageNum">${doy * 2 - 1}</div>
     </div>
     <div class="paper picsPage">
+      <button type="button" class="nbCorner" data-nb-full aria-label="Full screen">⛶</button>
       <div class="nbDate">${esc(prettyDate(nbDate))}</div>
       <div class="nbDayOf">Pictures · ${pics.length}</div>
       ${picHtml}
-      <div class="nbActions">
-        <button id="nbAddPics" type="button" class="nbBtn">＋ Add pictures</button>
-      </div>
+      <button id="nbAddPics" type="button" class="nbEditPill">＋ Pictures</button>
       <div class="nbPageNum">${doy * 2}</div>
     </div>
   </div></div>`;
@@ -619,9 +630,24 @@ async function paintNotebook() {
   $("nbTitle").addEventListener("input", markDirty);
   $("nbBody").addEventListener("input", markDirty);
   $("nbTabWrite").onclick = () => { nbSide = "write"; paintNotebook(); };
-  $("nbTabPics").onclick = async () => { await nbAutosave(); nbSide = "pics"; paintNotebook(); };
-  $("nbSaveDraft").onclick = async () => { await nbSave("draft"); paintNotebook(); };
-  $("nbKeep").onclick = async () => { await nbSave("kept"); paintNotebook(); };
+  $("nbTabPics").onclick = async () => { await nbAutosave(); nbEditing = false; nbSide = "pics"; paintNotebook(); };
+  wrap.querySelectorAll("[data-nb-full]").forEach((b) => { b.onclick = () => toggleNbFull(); });
+  const editBtn = $("nbEdit");
+  if (editBtn) editBtn.onclick = () => {
+    nbEditing = true; paintNotebook().then(() => { const b = $("nbBody"); if (b) b.focus(); });
+  };
+  const doneBtn = $("nbDone");
+  if (doneBtn) doneBtn.onclick = async () => { await nbAutosave(); nbEditing = false; paintNotebook(); };
+  const saveBtn = $("nbSaveDraft"), keepBtn = $("nbKeep");
+  if (saveBtn) saveBtn.onclick = async () => { if (await nbSave("draft")) nbEditing = false; paintNotebook(); };
+  if (keepBtn) keepBtn.onclick = async () => { if (await nbSave("kept")) nbEditing = false; paintNotebook(); };
+  // Tap the paper outside the words/toolbar: editor quietly disappears.
+  const writePage = wrap.querySelector(".writePage");
+  if (writePage) writePage.addEventListener("click", async (e) => {
+    if (!nbEditing) return;
+    if (e.target.closest("textarea,button,.nbToolbar,.nbChip")) return;
+    await nbAutosave(); nbEditing = false; paintNotebook();
+  });
   const del = $("nbDelete");
   if (del) del.onclick = () => {
     const id = nbWritingId;
@@ -632,7 +658,7 @@ async function paintNotebook() {
         await dbDel("writings", id);
         if (gone && gone.serverId && gone.status !== "kept")
           roadAck(gone.serverId, "discarded", "", "");
-        nbWritingId = null; nbDirty = false;
+        nbWritingId = null; nbDirty = false; nbEditing = false;
         markSaved(); toast("Deleted");
         history.back(); // close confirm sheet
         paintNotebook();
@@ -640,7 +666,7 @@ async function paintNotebook() {
   };
   $("nbAddPics").onclick = () => $("nbPicInput").click();
   wrap.querySelectorAll("[data-nb-w]").forEach((b) => {
-    b.onclick = async () => { await nbAutosave(); nbWritingId = b.dataset.nbW; nbDirty = false; paintNotebook(); };
+    b.onclick = async () => { await nbAutosave(); nbEditing = false; nbWritingId = b.dataset.nbW; nbDirty = false; paintNotebook(); };
   });
   wrap.querySelectorAll("[data-nb-pic]").forEach((f) => {
     f.onclick = () => openViewer(nbDate, Number(f.dataset.nbPic));
@@ -686,8 +712,24 @@ async function nbAutosave() {
   if (!t || (!t.value.trim() && !b.value.trim())) { nbDirty = false; return; }
   await nbSave(null);
 }
+function setNbFull(on) {
+  nbFull = on;
+  document.body.classList.toggle("nbFull", on);
+  $("nbFullExit").classList.toggle("hidden", !on);
+}
+async function toggleNbFull() {
+  if (nbFull) { history.back(); return; } // popstate exits, one road
+  setNbFull(true);
+  history.pushState({ nbFull: true }, "");
+  try { await $("view-writing").requestFullscreen(); }
+  catch (e) { /* app-level full-bleed already on — honest fallback */ }
+}
+async function exitNbFull() {
+  setNbFull(false);
+  if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (e) {} }
+}
 async function nbTurn(dir) {
-  await nbAutosave();
+  await nbAutosave(); nbEditing = false;
   nbTurnAnim = dir > 0 ? "turnNext" : "turnPrev";
   if (nbCover) { if (dir > 0) { nbCover = false; nbDate = kabulToday(); nbSide = "write"; } paintNotebook(); return; }
   if (nbDivider) {
@@ -713,7 +755,7 @@ function nbDividerDate(y, m, d) {
   return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
 }
 async function nbJump(date, side = "write") {
-  await nbAutosave();
+  await nbAutosave(); nbEditing = false;
   nbCover = false; nbDivider = null;
   nbDate = date; nbSide = side; nbWritingId = null; nbDirty = false;
   nbTurnAnim = "turnNext";
@@ -761,6 +803,19 @@ async function paintJumpList(q) {
   });
 }
 function bindNotebook() {
+  $("nbFullExit").onclick = () => history.back();
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement && nbFull) {
+      // Native full screen ended (Esc / system): leave app mode too.
+      setNbFull(false);
+    }
+  });
+  document.addEventListener("keydown", async (e) => {
+    if (e.key !== "Escape") return;
+    if (nbEditing && currentTab === "writing") {
+      await nbAutosave(); nbEditing = false; paintNotebook();
+    } else if (nbFull) history.back();
+  });
   $("nbPrev").onclick = () => nbTurn(-1);
   $("nbNext").onclick = () => nbTurn(1);
   $("nbTodayBtn").onclick = () => nbJump(kabulToday());
@@ -802,7 +857,9 @@ function showView(name) {
   window.scrollTo(0, 0);
 }
 function setTab(tab, push = true) {
-  if (currentTab === "writing" && tab !== "writing") nbAutosave();
+  if (currentTab === "writing" && tab !== "writing") {
+    nbAutosave(); nbEditing = false; if (nbFull) exitNbFull();
+  }
   currentTab = tab;
   document.body.classList.toggle("nbWide", tab === "writing");
   document.querySelectorAll(".tab").forEach((t) =>
@@ -877,7 +934,7 @@ function bindWriting() {
   $("newWritingBtn").onclick = async () => {
     await nbAutosave();
     nbCover = false; nbDivider = null; nbSide = "write";
-    nbWritingId = null; nbDirty = true; // blank new page for this day
+    nbWritingId = null; nbDirty = true; nbEditing = true; // blank new page, editor open
     await paintNotebook();
     const t = $("nbTitle"); if (t) t.focus();
   };
@@ -1573,7 +1630,7 @@ function updateIsSafeToReload() {
   const ae = document.activeElement;
   const typing = ae && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName);
   const editorOpen = !$("view-editor").classList.contains("hidden");
-  return !typing && !editorOpen && !anySheetOpen();
+  return !typing && !editorOpen && !anySheetOpen() && !nbEditing;
 }
 function showUpdatePill() { $("updatePill").classList.remove("hidden"); }
 function reloadForUpdate() {
@@ -1664,6 +1721,7 @@ function bindNav() {
   window.addEventListener("popstate", async () => {
     if (anySheetOpen()) { closeSheets(); return; }
     if (viewerOpen()) { closeViewer(); refreshGalleries(); return; }
+    if (nbFull) { exitNbFull(); return; }
     if (!$("view-editor").classList.contains("hidden")) {
       if (editorReturn === "day") {
         await paintDayPage();
