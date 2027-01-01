@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Apricity</title>
+<meta name="description" content="A private life notebook: habits, writing, money, memories.">
+<meta name="theme-color" content="#111111">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <img id="brandIcon" src="icon-192.png" alt="">
+    <div id="brandText">
+      <div id="brandName">Apricity</div>
+      <div id="saveState">On this phone only</div>
+    </div>
+    <button id="updateBtn" type="button" title="Check for the newest version">Update</button>
+    <button id="menuBtn" type="button" aria-label="Menu">Z</button>
+  </header>
+
+  <div id="installBanner" class="hidden" role="region" aria-label="Install Apricity">
+    <img src="icon-192.png" alt="">
+    <div class="installText">
+      <strong>Install Apricity</strong>
+      <span id="installHint">On your home screen, like a real app.</span>
+    </div>
+    <button id="installBtn" type="button" class="primaryBtn">Install</button>
+    <button id="installDismiss" type="button" aria-label="Dismiss install">✕</button>
+  </div>
+  <button id="updatePill" type="button" class="hidden">New version ready — Update</button>
+
+  <main id="main">
+    <!-- TODAY -->
+    <section id="view-today" class="view">
+      <div class="dayHead">
+        <div>
+          <div id="dayWeekday" class="dayWeekday">—</div>
+          <div id="dayDate" class="dayDate">—</div>
+        </div>
+        <div class="ringWrap" aria-label="Habits progress">
+          <svg id="ring" viewBox="0 0 64 64" width="64" height="64">
+            <circle cx="32" cy="32" r="27" class="ringBg"/>
+            <circle cx="32" cy="32" r="27" class="ringFg" id="ringFg"/>
+          </svg>
+          <div id="ringText">0/0</div>
+        </div>
+      </div>
+
+      <div class="segmented" role="tablist" aria-label="Day">
+        <button id="segYesterday" type="button">Yesterday</button>
+        <button id="segToday" type="button" class="on">Today</button>
+      </div>
+
+      <label class="field">
+        <span>One main step</span>
+        <input id="mainStep" type="text" placeholder="The one thing today…" autocomplete="off">
+      </label>
+
+      <div class="row2">
+        <label class="field">
+          <span>Sleep (hours)</span>
+          <input id="sleepHours" type="number" inputmode="decimal" min="0" max="24" step="0.5" placeholder="7">
+        </label>
+        <div class="field">
+          <span>Water</span>
+          <div class="stepper">
+            <button id="waterMinus" type="button" aria-label="Less water">−</button>
+            <div id="waterCount">0</div>
+            <button id="waterPlus" type="button" aria-label="More water">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <span>Energy</span>
+        <div class="scale" id="energyScale"></div>
+      </div>
+
+      <div class="sectionHead">
+        <h2>Habits</h2>
+        <button id="manageHabitsBtn" type="button" class="quietBtn">Edit habits</button>
+      </div>
+      <div id="habitList"></div>
+      <p id="habitNote" class="note"></p>
+
+      <div class="field">
+        <span>Mood</span>
+        <div class="scale" id="moodScale"></div>
+      </div>
+
+      <label class="field">
+        <span>One finished step</span>
+        <input id="finishedStep" type="text" placeholder="What really got finished?" autocomplete="off">
+      </label>
+
+      <label class="field">
+        <span>What happened today</span>
+        <textarea id="dayNote" rows="3" placeholder="The day, in your words…"></textarea>
+      </label>
+
+      <label class="field">
+        <span>One thankful line</span>
+        <input id="thankful" type="text" placeholder="One thing, however small…" autocomplete="off">
+      </label>
+
+      <label class="field">
+        <span>Tomorrow's one step</span>
+        <input id="tomorrowStep" type="text" placeholder="One step, not ten…" autocomplete="off">
+      </label>
+
+      <p class="footNote">Saved on this phone. Cloud account comes in a later stage — export a backup from the Z menu.</p>
+    </section>
+
+    <!-- WRITING -->
+    <section id="view-writing" class="view hidden">
+      <div class="sectionHead big">
+        <div>
+          <h1>Writing</h1>
+          <p class="sub">Write your day here, with its picture. Later stage: tell Muse what happened and its Draft arrives here for you to edit and Keep.</p>
+        </div>
+        <button id="newWritingBtn" type="button" class="primaryBtn">＋ New</button>
+      </div>
+      <div id="writingList"></div>
+      <p id="writingEmpty" class="empty hidden">No writing yet.<br>Your first day page starts with ＋ New.</p>
+    </section>
+
+    <!-- WRITING EDITOR -->
+    <section id="view-editor" class="view hidden">
+      <div class="editorHead">
+        <button id="editorBack" type="button" class="quietBtn">← Writing</button>
+        <span id="editorStatus" class="pill draft">Draft</span>
+      </div>
+      <label class="field">
+        <span>Title</span>
+        <input id="wTitle" type="text" placeholder="Name this day…" autocomplete="off">
+      </label>
+      <label class="field">
+        <span>Date</span>
+        <input id="wDate" type="date">
+      </label>
+
+      <div class="field">
+        <span>Image of the day</span>
+        <div id="wImageBox" class="imageBox">
+          <img id="wImage" alt="" class="hidden">
+          <div id="wImageEmpty">No picture yet</div>
+        </div>
+        <div class="btnRow">
+          <button id="pickImageBtn" type="button" class="softBtn">Pick picture</button>
+          <button id="removeImageBtn" type="button" class="softBtn danger hidden">Remove</button>
+        </div>
+        <input id="imageInput" type="file" accept="image/*" class="hidden">
+      </div>
+      <label class="field">
+        <span>Caption</span>
+        <input id="wCaption" type="text" placeholder="One line under the picture…" autocomplete="off">
+      </label>
+
+      <label class="field">
+        <span>The writing</span>
+        <textarea id="wBody" rows="12" placeholder="What happened today…"></textarea>
+      </label>
+
+      <div class="btnRow sticky">
+        <button id="deleteWritingBtn" type="button" class="softBtn danger">Delete</button>
+        <button id="saveDraftBtn" type="button" class="softBtn">Save Draft</button>
+        <button id="keepWritingBtn" type="button" class="primaryBtn grow">Keep ✓</button>
+      </div>
+    </section>
+
+    <!-- MONEY DOOR -->
+    <section id="view-money" class="view hidden">
+      <h1>Money</h1>
+      <div class="door">
+        <div class="doorStage">Stage 3</div>
+        <p>Coming in Stage 3 — the full money section, no job needed:</p>
+        <ul>
+          <li>Cash AFN · Cash USD · Bank · Wallet, never mixed wrongly</li>
+          <li>Money in: client, bounty, selling, gift, other</li>
+          <li>Money out: food, transport, internet, family, health…</li>
+          <li>Who owes you · who you owe · savings goal</li>
+          <li>Month view: in, out, left</li>
+        </ul>
+        <p class="note">Nothing here is fake data. This door opens when Stage 3 is built and tested.</p>
+      </div>
+    </section>
+
+    <!-- CALENDAR — BEAUTIFUL DAYS -->
+    <section id="view-calendar" class="view hidden">
+      <h1>Beautiful Days</h1>
+      <p class="sub">Your days in front of you. Tap a day — everything of that day opens.</p>
+      <div class="calNav">
+        <button id="calPrev" type="button" class="calNavBtn" aria-label="Previous month">‹</button>
+        <div id="calMonthLabel" class="calMonthLabel">—</div>
+        <button id="calNext" type="button" class="calNavBtn" aria-label="Next month">›</button>
+        <button id="calTodayBtn" type="button" class="softBtn calTodayBtn">Today</button>
+      </div>
+      <div class="calWeekdays" aria-hidden="true">
+        <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+      </div>
+      <div id="calGrid" class="calGrid"></div>
+      <p class="note calLegend">Gold ring = today · dot = mood · small bar = habits done · picture = image of the day</p>
+    </section>
+
+    <!-- DAY PAGE — EVERYTHING OF ONE DAY -->
+    <section id="view-day" class="view hidden">
+      <div class="editorHead">
+        <button id="dayBack" type="button" class="quietBtn">← Beautiful Days</button>
+        <span id="dayKind" class="pill draft">Day</span>
+      </div>
+      <div id="dayPageBody"></div>
+      <div id="dayEditBox" class="hidden"></div>
+    </section>
+
+    <!-- LIFE DOOR -->
+    <section id="view-life" class="view hidden">
+      <h1>Life</h1>
+      <div class="door">
+        <div class="doorStage">Stage 4</div>
+        <p>Coming in Stage 4 — see what is really going on:</p>
+        <ul>
+          <li>Week / month / year graphs: habits, sleep, mood, money</li>
+          <li>Streaks and finished steps</li>
+          <li>Weekly and monthly review, three honest questions</li>
+          <li>Patterns from your own data only — no fake AI talk</li>
+        </ul>
+        <p class="note">Graphs need real days first. Every day you tap Today builds this.</p>
+      </div>
+    </section>
+
+    <footer id="versionFoot">Apricity · v4 · Beautiful Days</footer>
+  </main>
+
+  <nav id="tabbar" aria-label="Sections">
+    <button type="button" data-tab="today" class="tab on"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.5 4.5l2 2M17.5 17.5l2 2M19.5 4.5l-2 2M6.5 17.5l-2 2"/></svg><span>Today</span></button>
+    <button type="button" data-tab="writing" class="tab"><svg viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg><span>Writing</span></button>
+    <button type="button" data-tab="money" class="tab"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/></svg><span>Money</span></button>
+    <button type="button" data-tab="calendar" class="tab"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Calendar</span></button>
+    <button type="button" data-tab="life" class="tab"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg><span>Life</span></button>
+  </nav>
+</div>
+
+<!-- Sheets -->
+<div id="sheetBackdrop" class="hidden"></div>
+
+<div id="confirmSheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <h3 id="confirmTitle">Delete?</h3>
+  <p id="confirmBody"></p>
+  <div class="btnRow">
+    <button id="confirmCancel" type="button" class="softBtn grow">Cancel</button>
+    <button id="confirmYes" type="button" class="primaryBtn danger grow">Delete</button>
+  </div>
+</div>
+
+<div id="habitsSheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <h3>Your habits</h3>
+  <p class="note">Rename, archive, or add your own. History is never deleted.</p>
+  <div id="habitEditList"></div>
+  <div class="btnRow">
+    <input id="newHabitName" type="text" placeholder="New habit…" autocomplete="off">
+    <button id="addHabitBtn" type="button" class="primaryBtn">Add</button>
+  </div>
+  <button id="habitsDoneBtn" type="button" class="softBtn wide">Done</button>
+</div>
+
+<div id="cropSheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <h3>Crop picture</h3>
+  <p class="note">Drag the picture to move it. Zoom with the slider.</p>
+  <div class="segmented" id="cropAspects">
+    <button type="button" data-aspect="original">Original</button>
+    <button type="button" data-aspect="1" class="on">Square</button>
+    <button type="button" data-aspect="1.7778">16:9</button>
+    <button type="button" data-aspect="0.8">4:5</button>
+  </div>
+  <canvas id="cropCanvas" width="800" height="800"></canvas>
+  <label class="field">
+    <span>Zoom</span>
+    <input id="cropZoom" type="range" min="1" max="3" step="0.01" value="1">
+  </label>
+  <div class="btnRow">
+    <button id="cropCancel" type="button" class="softBtn grow">Cancel</button>
+    <button id="cropApply" type="button" class="primaryBtn grow">Use this crop</button>
+  </div>
+</div>
+
+<div id="menuSheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <h3>Apricity · v4</h3>
+  <p class="note">Apricity saves on this phone only (IndexedDB). No account yet, no cloud yet — that is a later stage, named honestly. Export a backup so your days are safe.</p>
+  <button id="exportBtn" type="button" class="softBtn wide">Export backup (JSON)</button>
+  <button id="menuCloseBtn" type="button" class="softBtn wide">Close</button>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

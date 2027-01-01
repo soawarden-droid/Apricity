@@ -1,0 +1,1003 @@
+"use strict";
+/* Apricity v4 — Beautiful Days, local-first.
+   Saving is real but on this phone only (IndexedDB). No account, no cloud,
+   no fake sync. Cloud + Muse draft road are later stages (see DESIGN.md). */
+const VERSION = "v4";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* ---------- Kabul dates ---------- */
+function kabulToday() {
+  // en-CA gives YYYY-MM-DD; timeZone pins it to Kabul, never the phone's zone.
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kabul", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date());
+}
+function addDays(dateStr, n) {
+  const d = new Date(dateStr + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+function weekdayOf(dateStr) { // 0 Sun .. 6 Sat, from the calendar date itself
+  return new Date(dateStr + "T12:00:00Z").getUTCDay();
+}
+function prettyDate(dateStr) {
+  return new Date(dateStr + "T12:00:00Z").toLocaleDateString("en-GB",
+    { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" });
+}
+function weekdayName(dateStr) {
+  return new Date(dateStr + "T12:00:00Z").toLocaleDateString("en-GB",
+    { timeZone: "UTC", weekday: "long" });
+}
+
+/* ---------- IndexedDB ---------- */
+let db = null;
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("mydays", 1);
+    req.onupgradeneeded = () => {
+      const d = req.result;
+      d.createObjectStore("days", { keyPath: "date" });
+      d.createObjectStore("habits", { keyPath: "id" });
+      d.createObjectStore("writings", { keyPath: "id" });
+      d.createObjectStore("meta", { keyPath: "key" });
+    };
+    req.onsuccess = () => { db = req.result; resolve(); };
+    req.onerror = () => reject(req.error);
+  });
+}
+function tx(store, mode, fn) {
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(store, mode);
+    const req = fn(t.objectStore(store));
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+    t.oncomplete = () => resolve(req.result);
+  });
+}
+const dbGet = (s, k) => tx(s, "readonly", (o) => o.get(k));
+const dbAll = (s) => tx(s, "readonly", (o) => o.getAll());
+const dbPut = (s, v) => tx(s, "readwrite", (o) => o.put(v));
+const dbDel = (s, k) => tx(s, "readwrite", (o) => o.delete(k));
+
+const STARTER_HABITS = [
+  { id: "sleep", name: "Sleep", days: null },
+  { id: "water", name: "Water", days: null },
+  { id: "boxing", name: "Boxing", days: [0, 2, 4] }, // Sun Tue Thu
+  { id: "reading", name: "Reading", days: null },
+  { id: "finished", name: "One finished step", days: null },
+  { id: "moneycheck", name: "Money check", days: null },
+  { id: "mood", name: "Mood", days: null },
+];
+
+async function seedIfNeeded() {
+  const seeded = await dbGet("meta", "seeded");
+  if (seeded) return;
+  for (let i = 0; i < STARTER_HABITS.length; i++) {
+    const h = STARTER_HABITS[i];
+    await dbPut("habits", { ...h, archived: false, sort: i });
+  }
+  await dbPut("writings", {
+    id: "sample-1", date: kabulToday(), status: "draft", sample: true,
+    title: "Sample — your first day page",
+    body: "This is a sample, so you can see how Writing looks. Delete it any time.\n\n" +
+      "Coming road (later stage): you tell Muse in chat what happened today — words, voice, or a picture. " +
+      "Muse writes it for you and it arrives here as a Draft. You edit any word, crop the picture, then tap Keep.\n\n" +
+      "You can also write yourself with ＋ New.",
+    image: null, caption: "", createdAt: Date.now(), editedAt: Date.now(),
+  });
+  await dbPut("meta", { key: "seeded", at: Date.now() });
+}
+
+/* ---------- State ---------- */
+let habits = [];
+let currentTab = "today";
+let viewDate = kabulToday();       // Today tab date (today or yesterday)
+let day = null;                    // current daily entry
+let editorId = null;               // writing being edited (null = new unsaved)
+let editorImage = null;            // dataURL or null
+let editorReturn = "writing";      // where editor back goes: writing | day
+let saveTimer = null;
+let calMonth = kabulToday().slice(0, 7); // Beautiful Days month shown
+let selectedDate = kabulToday();   // day page date
+
+function emptyDay(date) {
+  return { date, mainStep: "", sleepHours: "", energy: 0, water: 0,
+    mood: 0, finishedStep: "", note: "", thankful: "",
+    tomorrowStep: "", habitsDone: {} };
+}
+function markSaved() {
+  const el = $("saveState");
+  el.textContent = "Saved on this phone ✓";
+  el.classList.add("saved");
+  clearTimeout(markSaved._t);
+  markSaved._t = setTimeout(() => {
+    el.textContent = "On this phone only";
+    el.classList.remove("saved");
+  }, 2600);
+}
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add("hidden"), 2400);
+}
+async function saveDay() {
+  if (!day) return;
+  await dbPut("days", day);
+  markSaved();
+}
+function saveDaySoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveDay, 350);
+}
+
+/* ---------- Today ---------- */
+function scheduledHabits(dateStr) {
+  const wd = weekdayOf(dateStr);
+  return habits.filter((h) => !h.archived && (!h.days || h.days.includes(wd)));
+}
+function buildScale(elId, key) {
+  const el = $(elId);
+  el.innerHTML = "";
+  for (let i = 1; i <= 5; i++) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = i;
+    b.dataset.value = i;
+    b.onclick = () => {
+      day[key] = day[key] === i ? 0 : i;
+      paintScale(elId, day[key]);
+      saveDaySoon();
+    };
+    el.appendChild(b);
+  }
+}
+function paintScale(elId, value) {
+  [...$(elId).children].forEach((b) =>
+    b.classList.toggle("on", Number(b.dataset.value) === value));
+}
+function paintRing() {
+  const list = scheduledHabits(viewDate);
+  const done = list.filter((h) => day.habitsDone[h.id]).length;
+  $("ringText").textContent = done + "/" + list.length;
+  const C = 169.6;
+  $("ringFg").style.strokeDashoffset = list.length
+    ? String(C * (1 - done / list.length)) : String(C);
+}
+function paintHabits() {
+  const list = scheduledHabits(viewDate);
+  const wrap = $("habitList");
+  wrap.innerHTML = "";
+  for (const h of list) {
+    const done = !!day.habitsDone[h.id];
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "habit" + (done ? " done" : "");
+    b.dataset.habitId = h.id;
+    b.innerHTML = `<span class="box">${done ? "✓" : ""}</span>
+      <span class="hName">${esc(h.name)}</span>
+      ${h.days ? '<span class="hWhen">Sun · Tue · Thu</span>' : ""}`;
+    b.onclick = () => {
+      day.habitsDone[h.id] = !day.habitsDone[h.id];
+      paintHabits(); paintRing(); saveDaySoon();
+    };
+    wrap.appendChild(b);
+  }
+  const boxing = habits.find((h) => h.id === "boxing" && !h.archived);
+  const wd = weekdayOf(viewDate);
+  $("habitNote").textContent = boxing && boxing.days && !boxing.days.includes(wd)
+    ? "Boxing rests today — it returns Sunday, Tuesday, Thursday."
+    : "";
+}
+async function loadDay(dateStr) {
+  viewDate = dateStr;
+  day = (await dbGet("days", dateStr)) || emptyDay(dateStr);
+  $("dayWeekday").textContent = weekdayName(dateStr);
+  $("dayDate").textContent = prettyDate(dateStr) + " · Kabul";
+  const isToday = dateStr === kabulToday();
+  $("segToday").classList.toggle("on", isToday);
+  $("segYesterday").classList.toggle("on", !isToday);
+  $("mainStep").value = day.mainStep || "";
+  $("sleepHours").value = day.sleepHours ?? "";
+  $("waterCount").textContent = day.water || 0;
+  $("finishedStep").value = day.finishedStep || "";
+  $("dayNote").value = day.note || "";
+  $("thankful").value = day.thankful || "";
+  $("tomorrowStep").value = day.tomorrowStep || "";
+  paintScale("energyScale", day.energy || 0);
+  paintScale("moodScale", day.mood || 0);
+  paintHabits(); paintRing();
+}
+function bindToday() {
+  buildScale("energyScale", "energy");
+  buildScale("moodScale", "mood");
+  const text = (id, key) => $(id).addEventListener("input", (e) => {
+    day[key] = e.target.value; saveDaySoon();
+  });
+  text("mainStep", "mainStep");
+  text("finishedStep", "finishedStep");
+  text("dayNote", "note");
+  text("thankful", "thankful");
+  text("tomorrowStep", "tomorrowStep");
+  $("sleepHours").addEventListener("input", (e) => {
+    day.sleepHours = e.target.value; saveDaySoon();
+  });
+  $("waterPlus").onclick = () => {
+    day.water = Math.min(30, (day.water || 0) + 1);
+    $("waterCount").textContent = day.water; saveDaySoon();
+  };
+  $("waterMinus").onclick = () => {
+    day.water = Math.max(0, (day.water || 0) - 1);
+    $("waterCount").textContent = day.water; saveDaySoon();
+  };
+  $("segToday").onclick = () => loadDay(kabulToday());
+  $("segYesterday").onclick = () => loadDay(addDays(kabulToday(), -1));
+  $("manageHabitsBtn").onclick = openHabitsSheet;
+}
+
+/* ---------- Habits sheet ---------- */
+function openSheet(id) {
+  $("sheetBackdrop").classList.remove("hidden");
+  $(id).classList.remove("hidden");
+  history.pushState({ sheet: id }, "");
+}
+function closeSheets() {
+  $("sheetBackdrop").classList.add("hidden");
+  document.querySelectorAll(".sheet").forEach((s) => s.classList.add("hidden"));
+}
+function anySheetOpen() {
+  return [...document.querySelectorAll(".sheet")].some((s) => !s.classList.contains("hidden"));
+}
+async function refreshHabits() {
+  habits = (await dbAll("habits")).sort((a, b) => (a.sort ?? 99) - (b.sort ?? 99));
+}
+function openHabitsSheet() {
+  paintHabitEditor();
+  openSheet("habitsSheet");
+}
+function paintHabitEditor() {
+  const wrap = $("habitEditList");
+  wrap.innerHTML = "";
+  for (const h of habits) {
+    const row = document.createElement("div");
+    row.className = "habitEditRow" + (h.archived ? " archived" : "");
+    row.innerHTML = `
+      <input type="text" value="${esc(h.name)}" aria-label="Habit name">
+      <span class="when">${h.days ? "Sun Tue Thu" : "Every day"}</span>
+      <button type="button" class="softBtn">${h.archived ? "Restore" : "Archive"}</button>`;
+    const input = row.querySelector("input");
+    input.addEventListener("change", async () => {
+      h.name = input.value.trim() || h.name;
+      input.value = h.name;
+      await dbPut("habits", h); paintHabits(); paintRing(); markSaved();
+    });
+    row.querySelector("button").onclick = async () => {
+      h.archived = !h.archived;
+      await dbPut("habits", h);
+      paintHabitEditor(); paintHabits(); paintRing(); markSaved();
+    };
+    wrap.appendChild(row);
+  }
+}
+function bindHabitsSheet() {
+  $("addHabitBtn").onclick = async () => {
+    const name = $("newHabitName").value.trim();
+    if (!name) { toast("Write the habit name first"); return; }
+    const h = { id: "h" + Date.now(), name, days: null, archived: false,
+      sort: habits.length };
+    await dbPut("habits", h);
+    $("newHabitName").value = "";
+    await refreshHabits();
+    paintHabitEditor(); paintHabits(); paintRing(); markSaved();
+    toast("Habit added");
+  };
+  $("habitsDoneBtn").onclick = () => history.back();
+}
+
+/* ---------- Writing ---------- */
+async function paintWritingList() {
+  const all = (await dbAll("writings"))
+    .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
+  const wrap = $("writingList");
+  wrap.innerHTML = "";
+  $("writingEmpty").classList.toggle("hidden", all.length > 0);
+  for (const w of all) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "wCard";
+    card.dataset.writingId = w.id;
+    const thumb = w.image
+      ? `<img class="wThumb" src="${w.image}" alt="">`
+      : `<span class="wThumbEmpty">✎</span>`;
+    const pill = w.sample
+      ? '<span class="pill sample">Sample</span>'
+      : w.status === "kept"
+        ? '<span class="pill kept">Kept</span>'
+        : '<span class="pill draft">Draft</span>';
+    card.innerHTML = `${thumb}
+      <span class="wMeta">
+        <span class="wTitle">${esc(w.title || "Untitled day")}</span>
+        <span class="wDate" style="display:block">${esc(weekdayName(w.date))} · ${esc(prettyDate(w.date))}</span>
+        <span class="wExcerpt">${esc((w.body || "").replace(/\s+/g, " ").slice(0, 140))}</span>
+      </span>${pill}`;
+    card.onclick = () => openEditor(w.id);
+    wrap.appendChild(card);
+  }
+}
+function showView(name) {
+  for (const v of ["today", "writing", "editor", "money", "calendar", "day", "life"]) {
+    $("view-" + v).classList.toggle("hidden", v !== name);
+  }
+  window.scrollTo(0, 0);
+}
+function setTab(tab, push = true) {
+  currentTab = tab;
+  document.querySelectorAll(".tab").forEach((t) =>
+    t.classList.toggle("on", t.dataset.tab === tab));
+  showView(tab);
+  if (tab === "writing") paintWritingList();
+  if (tab === "calendar") paintCalendar();
+  if (push) history.pushState({ tab }, "");
+}
+async function openEditor(id, presetDate = null, returnTo = "writing") {
+  let w = null;
+  if (id) w = await dbGet("writings", id);
+  editorId = w ? w.id : null;
+  editorImage = w ? (w.image || null) : null;
+  editorReturn = returnTo;
+  $("editorBack").textContent = returnTo === "day" ? "← This day" : "← Writing";
+  $("wTitle").value = w ? (w.title || "") : "";
+  $("wDate").value = w ? w.date : (presetDate || kabulToday());
+  $("wBody").value = w ? (w.body || "") : "";
+  $("wCaption").value = w ? (w.caption || "") : "";
+  paintEditorImage();
+  paintEditorStatus(w ? w.status : "draft", w && w.sample);
+  showView("editor");
+  history.pushState({ editor: editorId || "new" }, "");
+}
+function paintEditorStatus(status, sample) {
+  const el = $("editorStatus");
+  el.textContent = sample ? "Sample" : status === "kept" ? "Kept ✓" : "Draft";
+  el.className = "pill " + (sample ? "sample" : status === "kept" ? "kept" : "draft");
+}
+function paintEditorImage() {
+  const img = $("wImage");
+  if (editorImage) {
+    img.src = editorImage;
+    img.classList.remove("hidden");
+    $("wImageEmpty").classList.add("hidden");
+    $("removeImageBtn").classList.remove("hidden");
+    $("pickImageBtn").textContent = "Replace picture";
+  } else {
+    img.removeAttribute("src");
+    img.classList.add("hidden");
+    $("wImageEmpty").classList.remove("hidden");
+    $("removeImageBtn").classList.add("hidden");
+    $("pickImageBtn").textContent = "Pick picture";
+  }
+}
+async function saveWriting(status) {
+  const now = Date.now();
+  const existing = editorId ? await dbGet("writings", editorId) : null;
+  const w = {
+    id: editorId || "w" + now,
+    date: $("wDate").value || kabulToday(),
+    title: $("wTitle").value.trim(),
+    body: $("wBody").value,
+    caption: $("wCaption").value.trim(),
+    image: editorImage,
+    status,
+    sample: existing ? !!existing.sample : false,
+    createdAt: existing ? existing.createdAt : now,
+    editedAt: now,
+  };
+  if (!w.title && !w.body.trim() && !w.image) {
+    toast("Write something first");
+    return null;
+  }
+  await dbPut("writings", w);
+  editorId = w.id;
+  paintEditorStatus(w.status, w.sample);
+  markSaved();
+  toast(status === "kept" ? "Kept ✓" : "Draft saved");
+  return w;
+}
+let confirmAction = null;
+function askConfirm(title, body, action) {
+  $("confirmTitle").textContent = title;
+  $("confirmBody").textContent = body;
+  confirmAction = action;
+  openSheet("confirmSheet");
+}
+function bindWriting() {
+  $("newWritingBtn").onclick = () => openEditor(null);
+  $("editorBack").onclick = () => history.back();
+  $("saveDraftBtn").onclick = () => saveWriting("draft");
+  $("keepWritingBtn").onclick = async () => {
+    const w = await saveWriting("kept");
+    if (w) setTimeout(() => history.back(), 450);
+  };
+  $("deleteWritingBtn").onclick = () => {
+    if (!editorId) { history.back(); return; }
+    askConfirm("Delete this writing?",
+      "It will be removed from this phone. This cannot be undone.",
+      async () => {
+        await dbDel("writings", editorId);
+        editorId = null;
+        markSaved();
+        toast("Deleted");
+        history.back(); // close confirm sheet
+        setTimeout(() => history.back(), 60); // leave editor
+      });
+  };
+  $("pickImageBtn").onclick = () => $("imageInput").click();
+  $("removeImageBtn").onclick = () => { editorImage = null; paintEditorImage(); };
+  $("imageInput").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => openCrop(img, url);
+    img.onerror = () => toast("That picture could not open");
+    img.src = url;
+  });
+  $("confirmCancel").onclick = () => history.back();
+  $("confirmYes").onclick = async () => {
+    const fn = confirmAction;
+    confirmAction = null;
+    if (fn) await fn();
+  };
+}
+
+/* ---------- Crop: drag + zoom, aspect choices, preview before save.
+   (Not draggable corners — named honestly in the Stage 1 report.) ---------- */
+const crop = { img: null, url: null, aspect: 1, zoom: 1, ox: 0, oy: 0, drag: null };
+function cropSize() {
+  const W = 800;
+  const ratio = crop.aspect === "original"
+    ? crop.img.naturalWidth / crop.img.naturalHeight : crop.aspect;
+  return { W, H: Math.round(Math.min(1000, Math.max(300, W / ratio))) };
+}
+function drawCrop() {
+  const canvas = $("cropCanvas");
+  const { W, H } = cropSize();
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const iw = crop.img.naturalWidth, ih = crop.img.naturalHeight;
+  const base = Math.max(W / iw, H / ih);
+  const scale = base * crop.zoom;
+  const dw = iw * scale, dh = ih * scale;
+  crop.ox = Math.min(0, Math.max(W - dw, crop.ox));
+  crop.oy = Math.min(0, Math.max(H - dh, crop.oy));
+  ctx.fillStyle = "#111"; ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(crop.img, crop.ox, crop.oy, dw, dh);
+}
+function centerCrop() {
+  const { W, H } = cropSize();
+  const iw = crop.img.naturalWidth, ih = crop.img.naturalHeight;
+  const scale = Math.max(W / iw, H / ih) * crop.zoom;
+  crop.ox = (W - iw * scale) / 2;
+  crop.oy = (H - ih * scale) / 2;
+}
+function openCrop(img, url) {
+  crop.img = img; crop.url = url; crop.aspect = 1; crop.zoom = 1;
+  $("cropZoom").value = 1;
+  document.querySelectorAll("#cropAspects button").forEach((b) =>
+    b.classList.toggle("on", b.dataset.aspect === "1"));
+  centerCrop();
+  openSheet("cropSheet");
+  drawCrop();
+}
+function bindCrop() {
+  document.querySelectorAll("#cropAspects button").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll("#cropAspects button").forEach((x) =>
+        x.classList.toggle("on", x === b));
+      crop.aspect = b.dataset.aspect === "original" ? "original" : Number(b.dataset.aspect);
+      centerCrop(); drawCrop();
+    };
+  });
+  $("cropZoom").addEventListener("input", (e) => {
+    const old = crop.zoom;
+    crop.zoom = Number(e.target.value);
+    const { W, H } = cropSize();
+    crop.ox = W / 2 - (W / 2 - crop.ox) * (crop.zoom / old);
+    crop.oy = H / 2 - (H / 2 - crop.oy) * (crop.zoom / old);
+    drawCrop();
+  });
+  const canvas = $("cropCanvas");
+  canvas.addEventListener("pointerdown", (e) => {
+    crop.drag = { x: e.clientX, y: e.clientY, ox: crop.ox, oy: crop.oy };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!crop.drag) return;
+    const k = canvas.width / canvas.getBoundingClientRect().width;
+    crop.ox = crop.drag.ox + (e.clientX - crop.drag.x) * k;
+    crop.oy = crop.drag.oy + (e.clientY - crop.drag.y) * k;
+    drawCrop();
+  });
+  const end = () => { crop.drag = null; };
+  canvas.addEventListener("pointerup", end);
+  canvas.addEventListener("pointercancel", end);
+  $("cropCancel").onclick = () => history.back();
+  $("cropApply").onclick = () => {
+    editorImage = canvas.toDataURL("image/jpeg", 0.85);
+    paintEditorImage();
+    if (crop.url) URL.revokeObjectURL(crop.url);
+    toast("Picture ready — Save or Keep");
+    history.back();
+  };
+}
+
+/* ---------- Beautiful Days (Calendar) + Day page ---------- */
+function monthLabel(ym) {
+  return new Date(ym + "-15T12:00:00Z").toLocaleDateString("en-GB",
+    { timeZone: "UTC", month: "long", year: "numeric" });
+}
+function shiftMonth(ym, n) {
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 15));
+  return d.toISOString().slice(0, 7);
+}
+function moodColor(mood) {
+  return ["", "#8a94a6", "#b0a08a", "#c9b458", "#d99a16", "#c98a0a"][mood] || "";
+}
+async function paintCalendar() {
+  $("calMonthLabel").textContent = monthLabel(calMonth);
+  const [days, writings] = await Promise.all([dbAll("days"), dbAll("writings")]);
+  const dayMap = new Map(days.map((d) => [d.date, d]));
+  const imgMap = new Map(), writeSet = new Set();
+  for (const w of writings) {
+    writeSet.add(w.date);
+    if (w.image && !imgMap.has(w.date)) imgMap.set(w.date, w.image);
+  }
+  const [y, m] = calMonth.split("-").map(Number);
+  const first = calMonth + "-01";
+  const offset = (weekdayOf(first) + 6) % 7; // Monday first
+  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const today = kabulToday();
+  const grid = $("calGrid");
+  grid.innerHTML = "";
+  for (let i = 0; i < offset; i++) {
+    const blank = document.createElement("span");
+    blank.className = "calBlank";
+    grid.appendChild(blank);
+  }
+  for (let n = 1; n <= count; n++) {
+    const date = calMonth + "-" + String(n).padStart(2, "0");
+    const rec = dayMap.get(date);
+    const img = imgMap.get(date);
+    const sched = scheduledHabits(date);
+    const done = rec ? sched.filter((h) => rec.habitsDone && rec.habitsDone[h.id]).length : 0;
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.className = "calDay" +
+      (date === today ? " today" : "") +
+      (date > today ? " future" : "") +
+      (img ? " hasImage" : "") +
+      (rec || writeSet.has(date) ? " recorded" : "");
+    cell.dataset.date = date;
+    cell.setAttribute("aria-label", weekdayName(date) + " " + prettyDate(date));
+    const bar = rec && sched.length && date <= today
+      ? `<span class="calBar"><span style="width:${Math.round(100 * done / sched.length)}%"></span></span>` : "";
+    const dot = rec && rec.mood
+      ? `<span class="calMood" style="background:${moodColor(rec.mood)}"></span>` : "";
+    const pen = !img && writeSet.has(date) ? '<span class="calPen">✎</span>' : "";
+    const plan = date > today && rec && rec.mainStep ? '<span class="calPlan"></span>' : "";
+    cell.innerHTML =
+      (img ? `<img class="calImg" src="${img}" alt="">` : "") +
+      `<span class="calNum">${n}</span>${pen}${plan}` +
+      `<span class="calFoot">${dot}${bar}</span>`;
+    cell.onclick = () => openDayPage(date);
+    grid.appendChild(cell);
+  }
+}
+function dayHasAnything(rec, writings) {
+  if (writings.length) return true;
+  if (!rec) return false;
+  return !!(rec.mainStep || rec.finishedStep || rec.note || rec.thankful ||
+    rec.tomorrowStep || rec.sleepHours || rec.mood || rec.energy || rec.water ||
+    Object.values(rec.habitsDone || {}).some(Boolean));
+}
+function infoRow(label, value) {
+  return value
+    ? `<div class="infoRow"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>` : "";
+}
+async function openDayPage(date) {
+  selectedDate = date;
+  calMonth = date.slice(0, 7);
+  currentTab = "calendar";
+  document.querySelectorAll(".tab").forEach((t) =>
+    t.classList.toggle("on", t.dataset.tab === "calendar"));
+  await paintDayPage();
+  showView("day");
+  history.pushState({ day: date }, "");
+}
+async function paintDayPage() {
+  const date = selectedDate;
+  const today = kabulToday();
+  const kind = date === today ? "Today" : date < today ? "Memory" : "Plan";
+  const kindEl = $("dayKind");
+  kindEl.textContent = kind;
+  kindEl.className = "pill " + (kind === "Today" ? "kept" : kind === "Plan" ? "draft" : "sample");
+  const rec = await dbGet("days", date);
+  const writings = (await dbAll("writings"))
+    .filter((w) => w.date === date)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  const hero = writings.find((w) => w.image);
+  const sched = scheduledHabits(date);
+  const resting = habits.filter((h) => !h.archived && h.days && !h.days.includes(weekdayOf(date)));
+  const doneCount = rec ? sched.filter((h) => rec.habitsDone && rec.habitsDone[h.id]).length : 0;
+  const anything = dayHasAnything(rec, writings);
+
+  let html = `<div class="dayPageHead">
+      <div class="dayWeekday">${esc(weekdayName(date))}</div>
+      <div class="dayDate">${esc(prettyDate(date))} · Kabul</div>
+    </div>`;
+
+  if (hero) {
+    html += `<figure class="dayHero"><img src="${hero.image}" alt="">
+      ${hero.caption ? `<figcaption>${esc(hero.caption)}</figcaption>` : ""}</figure>`;
+  }
+
+  if (!anything && date < today) {
+    html += `<div class="door dayEmpty">
+      <p class="dayEmptyTitle">Nothing written this day</p>
+      <p class="note">This page is empty — honestly empty. You can still write the memory now.</p>
+      <div class="btnRow">
+        <button type="button" class="primaryBtn grow" data-act="addWriting">Add writing</button>
+        <button type="button" class="softBtn grow" data-act="editDay">Edit this day</button>
+      </div></div>`;
+  } else if (!anything && date > today) {
+    html += `<div class="door dayEmpty">
+      <p class="dayEmptyTitle">A quiet day, not yet lived</p>
+      <p class="note">Write the plan — one main step. Habits open when the day comes; future days cannot be marked done.</p>
+      <div class="btnRow">
+        <button type="button" class="primaryBtn grow" data-act="editDay">Write the plan</button>
+        <button type="button" class="softBtn grow" data-act="addWriting">Add writing</button>
+      </div></div>`;
+  }
+
+  for (const w of writings) {
+    const pill = w.sample ? '<span class="pill sample">Sample</span>'
+      : w.status === "kept" ? '<span class="pill kept">Kept</span>'
+      : '<span class="pill draft">Draft</span>';
+    html += `<article class="dayCard">
+      <div class="dayCardHead"><h2>${esc(w.title || "Untitled day")}</h2>${pill}</div>
+      ${w.image && w !== hero ? `<img class="dayCardImg" src="${w.image}" alt="">` : ""}
+      ${w.caption && w !== hero ? `<p class="note">${esc(w.caption)}</p>` : ""}
+      <p class="dayBody">${esc(w.body || "")}</p>
+      <button type="button" class="softBtn" data-act="editWriting" data-id="${esc(w.id)}">Edit writing</button>
+    </article>`;
+  }
+
+  if (rec && (rec.mainStep || rec.finishedStep || rec.note || rec.thankful || rec.tomorrowStep)) {
+    html += `<section class="dayCard"><h2>The day</h2>
+      ${infoRow("One main step", rec.mainStep)}
+      ${infoRow("One finished step", rec.finishedStep)}
+      ${rec.note ? `<div class="infoBlock"><span>What happened</span><p>${esc(rec.note)}</p></div>` : ""}
+      ${infoRow("Thankful", rec.thankful)}
+      ${infoRow("Tomorrow's step", rec.tomorrowStep)}
+    </section>`;
+  }
+
+  if (rec && (rec.sleepHours || rec.mood || rec.energy || rec.water)) {
+    html += `<section class="dayCard"><h2>Body &amp; mood</h2>
+      ${infoRow("Sleep", rec.sleepHours ? rec.sleepHours + " hours" : "")}
+      ${infoRow("Mood", rec.mood ? rec.mood + " / 5" : "")}
+      ${infoRow("Energy", rec.energy ? rec.energy + " / 5" : "")}
+      ${infoRow("Water", rec.water ? rec.water + " glasses" : "")}
+    </section>`;
+  }
+
+  html += `<section class="dayCard"><h2>Habits${date <= today ? ` · ${doneCount}/${sched.length}` : ""}</h2>`;
+  if (date > today) {
+    html += `<p class="note">Scheduled: ${esc(sched.map((h) => h.name).join(" · ") || "none")}. They open on the day — a future day cannot be marked done.</p>`;
+  } else {
+    for (const h of sched) {
+      const done = !!(rec && rec.habitsDone && rec.habitsDone[h.id]);
+      html += `<div class="dayHabit ${done ? "done" : ""}">
+        <span class="box">${done ? "✓" : ""}</span><span>${esc(h.name)}</span>
+        <span class="dayHabitState">${done ? "done" : "not marked"}</span></div>`;
+    }
+  }
+  for (const h of resting) {
+    html += `<div class="dayHabit resting"><span class="box"></span>
+      <span>${esc(h.name)}</span><span class="dayHabitState">resting</span></div>`;
+  }
+  html += `</section>`;
+
+  html += `<section class="dayCard"><h2>Money</h2>
+    <p class="note">Money comes in Stage 3 — then this day will show money in and out here. No fake numbers until then.</p>
+  </section>`;
+
+  html += `<div class="btnRow dayActions">
+    ${date === today ? '<button type="button" class="primaryBtn grow" data-act="openToday">Open Today</button>' : ""}
+    <button type="button" class="softBtn grow" data-act="editDay">${date > today ? "Edit plan" : "Edit this day"}</button>
+    <button type="button" class="softBtn grow" data-act="addWriting">＋ Writing</button>
+  </div>`;
+
+  $("dayPageBody").innerHTML = html;
+  $("dayEditBox").classList.add("hidden");
+  $("dayEditBox").innerHTML = "";
+  $("dayPageBody").querySelectorAll("[data-act]").forEach((b) => {
+    b.onclick = () => {
+      const act = b.dataset.act;
+      if (act === "addWriting") openEditor(null, date, "day");
+      else if (act === "editWriting") openEditor(b.dataset.id, null, "day");
+      else if (act === "editDay") openDayEditor(rec);
+      else if (act === "openToday") { loadDay(kabulToday()); setTab("today"); }
+    };
+  });
+}
+function openDayEditor(rec) {
+  const date = selectedDate;
+  const future = date > kabulToday();
+  const d = rec || emptyDay(date);
+  const sched = scheduledHabits(date);
+  const box = $("dayEditBox");
+  box.innerHTML = `<section class="dayCard dayEditor">
+    <h2>${future ? "Plan for " : "Edit "}${esc(prettyDate(date))}</h2>
+    <label class="field"><span>One main step</span>
+      <input id="deMain" type="text" value="${esc(d.mainStep || "")}" autocomplete="off"></label>
+    ${future ? "" : `
+    <div class="row2">
+      <label class="field"><span>Sleep (hours)</span>
+        <input id="deSleep" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="${esc(d.sleepHours ?? "")}"></label>
+      <label class="field"><span>Water (glasses)</span>
+        <input id="deWater" type="number" inputmode="numeric" min="0" max="30" value="${esc(d.water || 0)}"></label>
+    </div>
+    <div class="row2">
+      <label class="field"><span>Mood 1–5</span>
+        <input id="deMood" type="number" inputmode="numeric" min="0" max="5" value="${esc(d.mood || 0)}"></label>
+      <label class="field"><span>Energy 1–5</span>
+        <input id="deEnergy" type="number" inputmode="numeric" min="0" max="5" value="${esc(d.energy || 0)}"></label>
+    </div>
+    <div class="field"><span>Habits done</span><div id="deHabits">
+      ${sched.map((h) => `<button type="button" class="habit ${d.habitsDone && d.habitsDone[h.id] ? "done" : ""}" data-habit="${esc(h.id)}">
+        <span class="box">${d.habitsDone && d.habitsDone[h.id] ? "✓" : ""}</span>
+        <span class="hName">${esc(h.name)}</span></button>`).join("")}
+    </div></div>
+    <label class="field"><span>One finished step</span>
+      <input id="deFinished" type="text" value="${esc(d.finishedStep || "")}" autocomplete="off"></label>`}
+    <label class="field"><span>${future ? "Plan note" : "What happened"}</span>
+      <textarea id="deNote" rows="3">${esc(d.note || "")}</textarea></label>
+    ${future ? "" : `<label class="field"><span>One thankful line</span>
+      <input id="deThankful" type="text" value="${esc(d.thankful || "")}" autocomplete="off"></label>`}
+    <label class="field"><span>Tomorrow's one step</span>
+      <input id="deTomorrow" type="text" value="${esc(d.tomorrowStep || "")}" autocomplete="off"></label>
+    <div class="btnRow">
+      <button type="button" class="softBtn grow" id="deCancel">Cancel</button>
+      <button type="button" class="primaryBtn grow" id="deSave">Save this day</button>
+    </div>
+  </section>`;
+  box.classList.remove("hidden");
+  box.scrollIntoView({ behavior: "smooth", block: "start" });
+  const doneSet = { ...(d.habitsDone || {}) };
+  box.querySelectorAll("[data-habit]").forEach((b) => {
+    b.onclick = () => {
+      const id = b.dataset.habit;
+      doneSet[id] = !doneSet[id];
+      b.classList.toggle("done", !!doneSet[id]);
+      b.querySelector(".box").textContent = doneSet[id] ? "✓" : "";
+    };
+  });
+  $("deCancel").onclick = () => { box.classList.add("hidden"); box.innerHTML = ""; };
+  $("deSave").onclick = async () => {
+    const clamp5 = (v) => Math.max(0, Math.min(5, Number(v) || 0));
+    const next = { ...emptyDay(date), ...d, date,
+      mainStep: $("deMain").value.trim(),
+      note: $("deNote").value,
+      tomorrowStep: $("deTomorrow").value.trim(),
+      habitsDone: future ? (d.habitsDone || {}) : doneSet };
+    if (!future) {
+      next.sleepHours = $("deSleep").value;
+      next.water = Math.max(0, Math.min(30, Number($("deWater").value) || 0));
+      next.mood = clamp5($("deMood").value);
+      next.energy = clamp5($("deEnergy").value);
+      next.finishedStep = $("deFinished").value.trim();
+      next.thankful = $("deThankful").value.trim();
+    }
+    await dbPut("days", next);
+    if (viewDate === date) await loadDay(date); // keep Today tab in sync
+    markSaved();
+    toast("Day saved ✓");
+    await paintDayPage();
+  };
+}
+function bindCalendar() {
+  $("calPrev").onclick = () => { calMonth = shiftMonth(calMonth, -1); paintCalendar(); };
+  $("calNext").onclick = () => { calMonth = shiftMonth(calMonth, 1); paintCalendar(); };
+  $("calTodayBtn").onclick = () => { calMonth = kabulToday().slice(0, 7); paintCalendar(); };
+  $("dayBack").onclick = () => history.back();
+}
+
+/* ---------- Install + automatic updates ----------
+   Install: real beforeinstallprompt only; iOS gets an honest
+   Add-to-Home-Screen hint (no fake button). Hides when installed.
+   Updates: check on open / return / internet back; a ready new
+   version reloads itself once when nothing is being typed,
+   otherwise a pill waits for Zain's tap. Data is in IndexedDB
+   and survives every update. */
+let deferredInstallPrompt = null;
+let swReg = null;
+function isInstalledApp() {
+  return window.matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true;
+}
+function isIos() {
+  return /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+function showInstallBanner() {
+  if (isInstalledApp()) return;
+  if (sessionStorage.getItem("apricity-install-dismissed")) return;
+  $("installBanner").classList.remove("hidden");
+}
+function hideInstallBanner() { $("installBanner").classList.add("hidden"); }
+function bindInstall() {
+  if (isInstalledApp()) { hideInstallBanner(); return; }
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    $("installBtn").classList.remove("hidden");
+    $("installHint").textContent = "On your home screen, like a real app.";
+    showInstallBanner();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    hideInstallBanner();
+    toast("Apricity installed ✓");
+  });
+  $("installBtn").onclick = async () => {
+    if (!deferredInstallPrompt) return; // never a fake button
+    deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice.catch(() => null);
+    deferredInstallPrompt = null;
+    if (choice && choice.outcome === "accepted") hideInstallBanner();
+    else $("installBtn").classList.add("hidden");
+  };
+  $("installDismiss").onclick = () => {
+    sessionStorage.setItem("apricity-install-dismissed", "1");
+    hideInstallBanner();
+  };
+  if (isIos()) {
+    // iOS has no install prompt API: honest hint, no button.
+    $("installBtn").classList.add("hidden");
+    $("installHint").textContent =
+      "Tap Share, then “Add to Home Screen” — Apricity becomes an app.";
+    showInstallBanner();
+  }
+}
+function updateIsSafeToReload() {
+  const ae = document.activeElement;
+  const typing = ae && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName);
+  const editorOpen = !$("view-editor").classList.contains("hidden");
+  return !typing && !editorOpen && !anySheetOpen();
+}
+function showUpdatePill() { $("updatePill").classList.remove("hidden"); }
+function reloadForUpdate() {
+  const last = Number(sessionStorage.getItem("apricity-update-reload") || 0);
+  if (Date.now() - last < 15000) return; // loop guard
+  sessionStorage.setItem("apricity-update-reload", String(Date.now()));
+  location.reload();
+}
+function onUpdateReady() {
+  if (updateIsSafeToReload()) reloadForUpdate();
+  else showUpdatePill();
+}
+async function checkForUpdate() {
+  if (!swReg) return false;
+  try {
+    await swReg.update();
+    if (swReg.waiting && navigator.serviceWorker.controller) {
+      swReg.waiting.postMessage({ type: "SKIP_WAITING" });
+      return true;
+    }
+  } catch (e) { /* offline: next open/online checks again */ }
+  return false;
+}
+async function setupServiceWorker() {
+  $("updatePill").onclick = () => reloadForUpdate();
+  if (!("serviceWorker" in navigator)) return;
+  if (!(location.protocol === "https:" || location.hostname === "localhost" ||
+        location.hostname === "127.0.0.1")) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (hadController) onUpdateReady(); // first install is not an update
+  });
+  try {
+    swReg = await navigator.serviceWorker.register("sw.js");
+  } catch (e) { return; }
+  swReg.addEventListener("updatefound", () => {
+    const worker = swReg.installing;
+    if (!worker) return;
+    worker.addEventListener("statechange", () => {
+      if (worker.state === "installed" && navigator.serviceWorker.controller) {
+        worker.postMessage({ type: "SKIP_WAITING" });
+      }
+    });
+  });
+  checkForUpdate(); // on open
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkForUpdate();
+  });
+  window.addEventListener("online", () => checkForUpdate());
+}
+
+/* ---------- Menu, export, update ---------- */
+function bindMenu() {
+  $("menuBtn").onclick = () => openSheet("menuSheet");
+  $("menuCloseBtn").onclick = () => history.back();
+  $("exportBtn").onclick = async () => {
+    const data = {
+      app: "Apricity", version: VERSION, exportedAt: new Date().toISOString(),
+      days: await dbAll("days"), habits: await dbAll("habits"),
+      writings: await dbAll("writings"),
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "my-days-backup-" + kabulToday() + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast("Backup downloaded");
+  };
+  $("updateBtn").onclick = async () => {
+    toast("Checking for newest version…");
+    const found = await checkForUpdate();
+    if (!found) setTimeout(() => location.reload(), 500);
+    // if found, the new SW takes over and controllerchange reloads once
+  };
+}
+
+/* ---------- Navigation + back behaviour ---------- */
+function bindNav() {
+  document.querySelectorAll(".tab").forEach((t) => {
+    t.onclick = () => {
+      const onDayPage = !$("view-day").classList.contains("hidden");
+      const onEditor = !$("view-editor").classList.contains("hidden");
+      if (t.dataset.tab !== currentTab || onDayPage || onEditor) setTab(t.dataset.tab);
+    };
+  });
+  $("sheetBackdrop").onclick = () => history.back();
+  window.addEventListener("popstate", async () => {
+    if (anySheetOpen()) { closeSheets(); return; }
+    if (!$("view-editor").classList.contains("hidden")) {
+      if (editorReturn === "day") {
+        await paintDayPage();
+        showView("day");
+      } else {
+        setTab("writing", false);
+      }
+      return;
+    }
+    if (!$("view-day").classList.contains("hidden")) {
+      setTab("calendar", false); // back to month view, same month
+      return;
+    }
+    // At a tab root, back does nothing harmful (browser may leave the app).
+  });
+}
+
+/* ---------- Boot ---------- */
+(async function boot() {
+  try {
+    await openDb();
+    await seedIfNeeded();
+    await refreshHabits();
+    bindToday(); bindHabitsSheet(); bindWriting(); bindCrop(); bindCalendar();
+    bindInstall(); bindMenu(); bindNav();
+    await loadDay(kabulToday());
+    history.replaceState({ tab: "today" }, "");
+    setupServiceWorker();
+  } catch (err) {
+    $("saveState").textContent = "Saving could not start on this browser";
+    console.error(err);
+  }
+})();
