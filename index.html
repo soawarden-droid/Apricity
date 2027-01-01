@@ -123,17 +123,25 @@
       <p class="footNote">Saved on this phone. Angi drafts wait in Writing — export a backup from the Z menu.</p>
     </section>
 
-    <!-- WRITING -->
+    <!-- WRITING — the notebook (v7): one day = one spread,
+         writing page facing picture page, turn like real paper. -->
     <section id="view-writing" class="view hidden">
-      <div class="sectionHead big">
-        <div>
-          <h1>Writing</h1>
+      <div class="nbBar">
+        <h1>Writing</h1>
+        <div class="nbBarBtns">
+          <button id="nbTodayBtn" type="button" class="softBtn nbBarBtn">Today</button>
+          <button id="nbJumpBtn" type="button" class="softBtn nbBarBtn">Pages</button>
+          <button id="newWritingBtn" type="button" class="primaryBtn nbBarBtn">＋ New</button>
         </div>
-        <button id="newWritingBtn" type="button" class="primaryBtn">＋ New</button>
       </div>
       <div id="roadCard" class="roadCard hidden"></div>
-      <div id="writingList"></div>
-      <p id="writingEmpty" class="empty hidden">No writing yet.<br>Your first day page starts with ＋ New.</p>
+      <div id="notebook"></div>
+      <div id="nbNav" class="nbNav">
+        <button id="nbPrev" type="button" aria-label="Turn page back">‹</button>
+        <div id="nbPageInfo"></div>
+        <button id="nbNext" type="button" aria-label="Turn page forward">›</button>
+      </div>
+      <input id="nbPicInput" type="file" accept="image/*" multiple class="hidden">
     </section>
 
     <!-- WRITING EDITOR -->
@@ -233,7 +241,7 @@
       </div>
     </section>
 
-    <footer id="versionFoot">Apricity · v6</footer>
+    <footer id="versionFoot">Apricity · v7</footer>
   </main>
 
   <nav id="tabbar" aria-label="Sections">
@@ -289,10 +297,24 @@
 </div>
 
 <div id="menuSheet" class="sheet hidden" role="dialog" aria-modal="true">
-  <h3>Apricity · v6</h3>
+  <h3>Apricity · v7</h3>
   <p class="note">Your days save on this phone (IndexedDB). Angi drafts arrive through your private Writing road — only your PIN opens them. Export a backup so your days are safe.</p>
   <button id="exportBtn" type="button" class="softBtn wide">Export backup (JSON)</button>
   <button id="menuCloseBtn" type="button" class="softBtn wide">Close</button>
+</div>
+
+<div id="jumpSheet" class="sheet hidden" role="dialog" aria-modal="true">
+  <h3>Jump to a page</h3>
+  <div class="btnRow">
+    <input id="jumpDate" type="date">
+    <button id="jumpGoBtn" type="button" class="primaryBtn">Go</button>
+    <button id="jumpTodayBtn" type="button" class="softBtn">Today</button>
+  </div>
+  <div id="jumpMonths" class="jumpMonths"></div>
+  <label class="field"><span>Search your days</span>
+    <input id="jumpSearch" type="text" placeholder="Word, title, or date…" autocomplete="off"></label>
+  <div id="jumpList"></div>
+  <button id="jumpCloseBtn" type="button" class="softBtn wide">Close</button>
 </div>
 
 <div id="picViewer" class="hidden" role="dialog" aria-modal="true" aria-label="Picture">

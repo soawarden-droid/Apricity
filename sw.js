@@ -1,6 +1,6 @@
 /* Apricity service worker — network-first shell, cache fallback.
    Bump VERSION with every release so the Update road is real. */
-const VERSION = "v6";
+const VERSION = "v7";
 const CACHE = "apricity-" + VERSION;
 const SHELL = ["./", "index.html", "styles.css", "app.js", "icon-192.png", "icon-512.png", "favicon.png", "manifest.webmanifest"];
 

@@ -1,10 +1,10 @@
 "use strict";
-/* Apricity v6 — many pictures per day + Writing road.
+/* Apricity v7 — Writing is a real notebook: one day = one spread.
    Days save on this phone (IndexedDB). Angi drafts arrive from Zain's private
    Apricity database through PIN-gated functions; the embedded phone key can
    only call those functions — it cannot read any table (proven, see road/).
    Money/Life are still honest doors. */
-const VERSION = "v6";
+const VERSION = "v7";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -326,6 +326,7 @@ async function migrateLegacyPictures() {
   for (const w of await dbAll("writings")) {
     if (w.image && !done.has(w.id)) {
       const existing = await picturesForDate(w.date);
+      if (existing.some((x) => x.src === w.image)) { done.add(w.id); changed = true; continue; }
       await dbPut("pictures", {
         id: "legacy-" + w.id, date: w.date, src: w.image,
         caption: w.caption || "", sort: existing.length ? Math.min(...existing.map((x) => x.sort)) - 1 : 0,
@@ -418,6 +419,7 @@ async function refreshGalleries() {
     await paintGallery($("editorGallery"), $("wDate").value || kabulToday(), true);
   if (!$("view-day").classList.contains("hidden")) await paintDayPage();
   if (currentTab === "calendar") paintCalendar();
+  if (currentTab === "writing" && !nbDirty) paintNotebook();
 }
 /* Full view: swipe / arrows, caption, move (cover = first), delete. */
 let viewer = { date: null, pics: [], index: 0, touchX: null };
@@ -497,41 +499,301 @@ function bindViewer() {
   }, { passive: true });
 }
 
-/* ---------- Writing ---------- */
-async function paintWritingList() {
+/* ---------- Writing — the notebook (v7) ----------
+   One day = one spread. Writing page faces picture page; on a phone
+   they are a facing pair you turn between, wide screens show both.
+   365 days are pages, never an endless scroll: turn, or jump.
+   Data is read from the same IndexedDB stores — nothing migrates,
+   nothing is deleted, kept writing is never overwritten by a draft. */
+let nbDate = kabulToday();
+let nbSide = "write";          // write | pics (phone facing pair)
+let nbCover = true;            // book opens on its cover, once per session
+let nbDivider = null;          // "YYYY-MM" month divider page, or null
+let nbWritingId = null;        // writing open on the page (null = blank/new)
+let nbDirty = false;
+let nbTurnAnim = "";
+const MONTHS = ["January","February","March","April","May","June","July",
+  "August","September","October","November","December"];
+function dayOfYear(dateStr) {
+  const y = Number(dateStr.slice(0, 4));
+  const start = Date.UTC(y, 0, 1);
+  const d = new Date(dateStr + "T12:00:00Z").getTime();
+  return Math.floor((d - start) / 864e5) + 1;
+}
+function daysInYear(dateStr) {
+  const y = Number(dateStr.slice(0, 4));
+  return (y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)) ? 366 : 365;
+}
+async function writingsForDate(date) {
+  return (await dbAll("writings")).filter((w) => w.date === date)
+    .sort((a, b) => (a.createdAt - b.createdAt));
+}
+function pickPrimary(list) {
+  if (!list.length) return null;
+  const real = list.filter((w) => !w.sample);
+  const pool = real.length ? real : list;
+  // Newest draft first (Angi's fresh words), else newest kept.
+  const drafts = pool.filter((w) => w.status !== "kept");
+  return (drafts.length ? drafts : pool)[(drafts.length ? drafts : pool).length - 1];
+}
+async function paintNotebook() {
+  document.body.classList.toggle("nbWide", currentTab === "writing");
+  const wrap = $("notebook");
+  const today = kabulToday();
+  if (nbCover) {
+    $("nbNav").classList.add("hidden");
+    wrap.innerHTML = `<div class="book"><div class="coverPage">
+      <div class="coverSun">🌻</div>
+      <div class="coverName">Apricity</div>
+      <div class="coverYear">${esc(nbDate.slice(0, 4))}</div>
+      <p class="coverSub">One day, one page.<br>Your year, in your words.</p>
+      <button id="nbOpenBtn" type="button" class="coverOpen">Open the notebook</button>
+    </div></div>`;
+    $("nbOpenBtn").onclick = () => { nbCover = false; nbDate = today; nbSide = "write"; paintNotebook(); };
+    return;
+  }
+  $("nbNav").classList.remove("hidden");
+  if (nbDivider) {
+    const [y, m] = nbDivider.split("-").map(Number);
+    wrap.innerHTML = `<div class="book ${nbTurnAnim}"><div class="paper dividerPage">
+      <div class="dividerSun">🌻</div>
+      <div class="dividerMonth">${MONTHS[m - 1]}</div>
+      <div class="dividerYear">${y}</div>
+    </div></div>`;
+    $("nbPageInfo").textContent = MONTHS[m - 1] + " " + y;
+    nbTurnAnim = "";
+    return;
+  }
+  const list = await writingsForDate(nbDate);
+  let w = nbWritingId ? list.find((x) => x.id === nbWritingId) : null;
+  if (!w && !nbDirty) { w = pickPrimary(list); nbWritingId = w ? w.id : null; }
+  const pics = await picturesForDate(nbDate);
+  const doy = dayOfYear(nbDate), diy = daysInYear(nbDate);
+  const kind = nbDate === today ? "Today" : nbDate > today ? "Plan" : "";
+  const status = w ? (w.sample ? "Sample" : w.status === "kept" ? "Kept ✓" : "Draft") : "Blank page";
+  const chipList = list.some((x) => !x.sample) ? list.filter((x) => !x.sample) : list;
+  const chips = chipList.length > 1
+    ? `<div class="nbPillRow">${chipList.map((x) =>
+        `<button type="button" class="nbChip ${x.id === nbWritingId ? "on" : ""}" data-nb-w="${esc(x.id)}">${
+          x.sample ? "Sample" : x.status === "kept" ? "Kept ✓" : "Draft"} · ${esc((x.title || "Untitled").slice(0, 18))}</button>`).join("")}</div>`
+    : "";
+  const picHtml = pics.length
+    ? `<div class="nbPicGrid">${pics.map((pic, i) =>
+        `<figure class="nbPolaroid" data-nb-pic="${i}"><img src="${pic.src}" alt="">
+         <figcaption>${esc(pic.caption || "")}</figcaption></figure>`).join("")}</div>`
+    : `<p class="nbNoPics">No pictures on this page yet.<br>Memories of the day live here.</p>`;
+  wrap.innerHTML = `
+  <div class="nbSideTabs">
+    <button id="nbTabWrite" type="button" class="${nbSide === "write" ? "on" : ""}">✎ Writing page</button>
+    <button id="nbTabPics" type="button" class="${nbSide === "pics" ? "on" : ""}">Pictures page${pics.length ? " · " + pics.length : ""}</button>
+  </div>
+  <div class="book ${nbTurnAnim}"><div class="spread ${nbSide === "pics" ? "showPics" : ""}">
+    <div class="paper writePage">
+      <div class="nbDate">${esc(weekdayName(nbDate))}, ${esc(prettyDate(nbDate))}</div>
+      <div class="nbDayOf">Day ${doy} of ${diy}${kind ? " · " + kind : ""} · ${status}</div>
+      ${chips}
+      <textarea id="nbTitle" class="nbTitle" rows="2" placeholder="Name this day…">${esc(w ? (w.title || "") : "")}</textarea>
+      <textarea id="nbBody" class="nbBody" placeholder="${nbDate > today ? "The plan for this day…" : "What happened this day…"}">${esc(w ? (w.body || "") : "")}</textarea>
+      <div class="nbActions">
+        ${w ? '<button id="nbDelete" type="button" class="nbBtn danger">Delete</button>' : ""}
+        <button id="nbSaveDraft" type="button" class="nbBtn">Save Draft</button>
+        <button id="nbKeep" type="button" class="nbBtn keep">Keep ✓</button>
+      </div>
+      <div class="nbPageNum">${doy * 2 - 1}</div>
+    </div>
+    <div class="paper picsPage">
+      <div class="nbDate">${esc(prettyDate(nbDate))}</div>
+      <div class="nbDayOf">Pictures · ${pics.length}</div>
+      ${picHtml}
+      <div class="nbActions">
+        <button id="nbAddPics" type="button" class="nbBtn">＋ Add pictures</button>
+      </div>
+      <div class="nbPageNum">${doy * 2}</div>
+    </div>
+  </div></div>`;
+  nbTurnAnim = "";
+  $("nbPageInfo").innerHTML =
+    esc(weekdayName(nbDate)) + " · " + esc(prettyDate(nbDate)) +
+    "<br>Day " + doy + " of " + diy + " · page " + (nbSide === "pics" ? doy * 2 : doy * 2 - 1);
+  const markDirty = () => { nbDirty = true; };
+  $("nbTitle").addEventListener("input", markDirty);
+  $("nbBody").addEventListener("input", markDirty);
+  $("nbTabWrite").onclick = () => { nbSide = "write"; paintNotebook(); };
+  $("nbTabPics").onclick = async () => { await nbAutosave(); nbSide = "pics"; paintNotebook(); };
+  $("nbSaveDraft").onclick = async () => { await nbSave("draft"); paintNotebook(); };
+  $("nbKeep").onclick = async () => { await nbSave("kept"); paintNotebook(); };
+  const del = $("nbDelete");
+  if (del) del.onclick = () => {
+    const id = nbWritingId;
+    askConfirm("Delete this writing?",
+      "It will be removed from this phone. This cannot be undone.",
+      async () => {
+        const gone = await dbGet("writings", id);
+        await dbDel("writings", id);
+        if (gone && gone.serverId && gone.status !== "kept")
+          roadAck(gone.serverId, "discarded", "", "");
+        nbWritingId = null; nbDirty = false;
+        markSaved(); toast("Deleted");
+        history.back(); // close confirm sheet
+        paintNotebook();
+      });
+  };
+  $("nbAddPics").onclick = () => $("nbPicInput").click();
+  wrap.querySelectorAll("[data-nb-w]").forEach((b) => {
+    b.onclick = async () => { await nbAutosave(); nbWritingId = b.dataset.nbW; nbDirty = false; paintNotebook(); };
+  });
+  wrap.querySelectorAll("[data-nb-pic]").forEach((f) => {
+    f.onclick = () => openViewer(nbDate, Number(f.dataset.nbPic));
+  });
+}
+/* Old name kept: road arrival + tabs repaint the notebook. */
+async function paintWritingList() { if (nbDirty) return; return paintNotebook(); }
+async function nbSave(status) {
+  const titleEl = $("nbTitle"), bodyEl = $("nbBody");
+  if (!titleEl || !bodyEl) return null;
+  const now = Date.now();
+  const existing = nbWritingId ? await dbGet("writings", nbWritingId) : null;
+  const w = {
+    id: nbWritingId || "w" + now,
+    date: nbDate,
+    title: titleEl.value.trim(),
+    body: bodyEl.value,
+    caption: existing ? (existing.caption || "") : "",
+    image: existing ? (existing.image || null) : null,
+    status: status || (existing ? existing.status : "draft"),
+    source: existing ? (existing.source || "zain") : "zain",
+    serverId: existing ? (existing.serverId || null) : null,
+    importedHash: existing ? (existing.importedHash || null) : null,
+    sample: existing ? !!existing.sample : false,
+    createdAt: existing ? existing.createdAt : now,
+    editedAt: now,
+  };
+  const dayPics = await picturesForDate(nbDate);
+  if (dayPics.length) { w.image = dayPics[0].src; w.caption = dayPics[0].caption || ""; }
+  if (!w.title && !w.body.trim() && !w.image) { toast("Write something first"); return null; }
+  await dbPut("writings", w);
+  nbWritingId = w.id; nbDirty = false;
+  if (w.status === "kept" && w.serverId) roadAck(w.serverId, "kept", w.title, w.body);
+  markSaved();
+  toast(w.status === "kept" ? "Kept ✓" : "Draft saved");
+  return w;
+}
+async function nbAutosave() {
+  // Turning a page never loses words: unsaved edits save in place,
+  // keeping their Draft/Kept state. Blank pages stay blank.
+  if (!nbDirty || nbCover || nbDivider) return;
+  const t = $("nbTitle"), b = $("nbBody");
+  if (!t || (!t.value.trim() && !b.value.trim())) { nbDirty = false; return; }
+  await nbSave(null);
+}
+async function nbTurn(dir) {
+  await nbAutosave();
+  nbTurnAnim = dir > 0 ? "turnNext" : "turnPrev";
+  if (nbCover) { if (dir > 0) { nbCover = false; nbDate = kabulToday(); nbSide = "write"; } paintNotebook(); return; }
+  if (nbDivider) {
+    const [y, m] = nbDivider.split("-").map(Number);
+    nbDivider = null;
+    nbDate = dir > 0 ? nbDividerDate(y, m, 1) : addDays(nbDividerDate(y, m, 1), -1);
+    nbSide = dir > 0 ? "write" : "pics";
+    nbWritingId = null; paintNotebook(); return;
+  }
+  if (dir > 0 && nbSide === "write") { nbSide = "pics"; paintNotebook(); return; }
+  if (dir < 0 && nbSide === "pics") { nbSide = "write"; paintNotebook(); return; }
+  const next = addDays(nbDate, dir);
+  if (next.slice(0, 7) !== nbDate.slice(0, 7)) {
+    // Crossing a month: its divider page comes first, like a real book.
+    nbDivider = dir > 0 ? next.slice(0, 7) : nbDate.slice(0, 7);
+    if (dir < 0) nbDate = next;
+    nbWritingId = null; paintNotebook(); return;
+  }
+  nbDate = next; nbSide = dir > 0 ? "write" : "pics"; nbWritingId = null;
+  paintNotebook();
+}
+function nbDividerDate(y, m, d) {
+  return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+}
+async function nbJump(date, side = "write") {
+  await nbAutosave();
+  nbCover = false; nbDivider = null;
+  nbDate = date; nbSide = side; nbWritingId = null; nbDirty = false;
+  nbTurnAnim = "turnNext";
+  paintNotebook();
+}
+async function paintJump() {
+  const y = nbDate.slice(0, 4);
+  $("jumpDate").value = nbDate;
+  $("jumpMonths").innerHTML = MONTHS.map((name, i) => {
+    const ym = y + "-" + String(i + 1).padStart(2, "0");
+    return `<button type="button" data-jump-month="${ym}" class="${ym === nbDate.slice(0, 7) ? "on" : ""}">${name.slice(0, 3)}</button>`;
+  }).join("");
+  $("jumpMonths").querySelectorAll("[data-jump-month]").forEach((b) => {
+    b.onclick = async () => {
+      await nbAutosave();
+      nbCover = false; nbDivider = b.dataset.jumpMonth; nbWritingId = null;
+      closeSheets(); paintNotebook();
+    };
+  });
+  await paintJumpList("");
+}
+async function paintJumpList(q) {
+  const needle = (q || "").trim().toLowerCase();
   const picByDate = new Map();
   for (const pic of (await dbAll("pictures")).sort((a, b) => a.sort - b.sort))
     if (!picByDate.has(pic.date)) picByDate.set(pic.date, pic.src);
   const all = (await dbAll("writings"))
-    .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
-  const wrap = $("writingList");
-  wrap.innerHTML = "";
-  $("writingEmpty").classList.toggle("hidden", all.length > 0);
-  for (const w of all) {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = "wCard";
-    card.dataset.writingId = w.id;
-    const thumbSrc = picByDate.get(w.date) || w.image;
-    const thumb = thumbSrc
-      ? `<img class="wThumb" src="${thumbSrc}" alt="">`
-      : `<span class="wThumbEmpty">✎</span>`;
-    const pill = w.sample
-      ? '<span class="pill sample">Sample</span>'
-      : w.status === "kept"
-        ? '<span class="pill kept">Kept ✓</span>'
-        : w.source === "muse"
-          ? '<span class="pill angi">Draft</span>'
-          : '<span class="pill draft">Draft</span>';
-    card.innerHTML = `${thumb}
-      <span class="wMeta">
-        <span class="wTitle">${esc(w.title || "Untitled day")}</span>
-        <span class="wDate" style="display:block">${esc(weekdayName(w.date))} · ${esc(prettyDate(w.date))}</span>
-        <span class="wExcerpt">${esc((w.body || "").replace(/\s+/g, " ").slice(0, 140))}</span>
-      </span>${pill}`;
-    card.onclick = () => openEditor(w.id);
-    wrap.appendChild(card);
-  }
+    .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt))
+    .filter((w) => !needle ||
+      (w.title + " " + w.body + " " + w.date + " " + prettyDate(w.date)).toLowerCase().includes(needle));
+  $("jumpList").innerHTML = all.length ? all.map((w) => `
+    <button type="button" class="jumpItem" data-jump-date="${esc(w.date)}" data-jump-id="${esc(w.id)}">
+      ${picByDate.get(w.date) || w.image ? `<img src="${picByDate.get(w.date) || w.image}" alt="">` : ""}
+      <span class="jMeta"><span class="jTitle">${esc(w.title || "Untitled day")}</span>
+      <span class="jDate" style="display:block">${esc(weekdayName(w.date))} · ${esc(prettyDate(w.date))} · ${
+        w.sample ? "Sample" : w.status === "kept" ? "Kept ✓" : "Draft"}</span></span>
+    </button>`).join("")
+    : '<p class="note">No days match.</p>';
+  $("jumpList").querySelectorAll("[data-jump-date]").forEach((b) => {
+    b.onclick = async () => {
+      await nbJump(b.dataset.jumpDate);
+      nbWritingId = b.dataset.jumpId; nbDirty = false;
+      closeSheets(); paintNotebook();
+    };
+  });
+}
+function bindNotebook() {
+  $("nbPrev").onclick = () => nbTurn(-1);
+  $("nbNext").onclick = () => nbTurn(1);
+  $("nbTodayBtn").onclick = () => nbJump(kabulToday());
+  $("nbJumpBtn").onclick = async () => { await paintJump(); openSheet("jumpSheet"); };
+  $("jumpCloseBtn").onclick = () => history.back();
+  $("jumpTodayBtn").onclick = async () => { closeSheets(); nbJump(kabulToday()); };
+  $("jumpGoBtn").onclick = async () => {
+    const d = $("jumpDate").value;
+    if (d) { closeSheets(); nbJump(d); }
+  };
+  $("jumpSearch").addEventListener("input", (e) => paintJumpList(e.target.value));
+  $("nbPicInput").addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])]; e.target.value = "";
+    if (files.length) {
+      await nbAutosave(); // words first: adding pictures never wipes the page
+      await addPictureFiles(files, nbDate, () => paintNotebook());
+    }
+  });
+  // Swipe turns the page — never while typing or on a picture.
+  let touchX = null, touchY = null;
+  const book = $("notebook");
+  book.addEventListener("touchstart", (e) => {
+    const t = e.target;
+    if (t.closest("textarea,input,button,figure")) { touchX = null; return; }
+    touchX = e.touches[0].clientX; touchY = e.touches[0].clientY;
+  }, { passive: true });
+  book.addEventListener("touchend", (e) => {
+    if (touchX === null) return;
+    const dx = e.changedTouches[0].clientX - touchX;
+    const dy = e.changedTouches[0].clientY - touchY;
+    touchX = null;
+    if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.6) nbTurn(dx < 0 ? 1 : -1);
+  }, { passive: true });
 }
 function showView(name) {
   for (const v of ["today", "writing", "editor", "money", "calendar", "day", "life"]) {
@@ -540,7 +802,9 @@ function showView(name) {
   window.scrollTo(0, 0);
 }
 function setTab(tab, push = true) {
+  if (currentTab === "writing" && tab !== "writing") nbAutosave();
   currentTab = tab;
+  document.body.classList.toggle("nbWide", tab === "writing");
   document.querySelectorAll(".tab").forEach((t) =>
     t.classList.toggle("on", t.dataset.tab === tab));
   showView(tab);
@@ -609,7 +873,14 @@ function askConfirm(title, body, action) {
   openSheet("confirmSheet");
 }
 function bindWriting() {
-  $("newWritingBtn").onclick = () => openEditor(null);
+  bindNotebook();
+  $("newWritingBtn").onclick = async () => {
+    await nbAutosave();
+    nbCover = false; nbDivider = null; nbSide = "write";
+    nbWritingId = null; nbDirty = true; // blank new page for this day
+    await paintNotebook();
+    const t = $("nbTitle"); if (t) t.focus();
+  };
   $("editorBack").onclick = () => history.back();
   $("saveDraftBtn").onclick = () => saveWriting("draft");
   $("keepWritingBtn").onclick = async () => {
