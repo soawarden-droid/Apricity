@@ -1,10 +1,10 @@
 "use strict";
-/* Apricity v5 — Muse Writing road.
-   Days save on this phone (IndexedDB). Muse drafts arrive from Zain's private
+/* Apricity v6 — many pictures per day + Writing road.
+   Days save on this phone (IndexedDB). Angi drafts arrive from Zain's private
    Apricity database through PIN-gated functions; the embedded phone key can
    only call those functions — it cannot read any table (proven, see road/).
    Money/Life are still honest doors. */
-const VERSION = "v5";
+const VERSION = "v6";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -37,13 +37,15 @@ function weekdayName(dateStr) {
 let db = null;
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open("mydays", 1);
+    const req = indexedDB.open("mydays", 2);
     req.onupgradeneeded = () => {
       const d = req.result;
-      d.createObjectStore("days", { keyPath: "date" });
-      d.createObjectStore("habits", { keyPath: "id" });
-      d.createObjectStore("writings", { keyPath: "id" });
-      d.createObjectStore("meta", { keyPath: "key" });
+      const names = d.objectStoreNames;
+      if (!names.contains("days")) d.createObjectStore("days", { keyPath: "date" });
+      if (!names.contains("habits")) d.createObjectStore("habits", { keyPath: "id" });
+      if (!names.contains("writings")) d.createObjectStore("writings", { keyPath: "id" });
+      if (!names.contains("meta")) d.createObjectStore("meta", { keyPath: "key" });
+      if (!names.contains("pictures")) d.createObjectStore("pictures", { keyPath: "id" });
     };
     req.onsuccess = () => { db = req.result; resolve(); };
     req.onerror = () => reject(req.error);
@@ -84,8 +86,8 @@ async function seedIfNeeded() {
     id: "sample-1", date: kabulToday(), status: "draft", sample: true,
     title: "Sample — your first day page",
     body: "This is a sample, so you can see how Writing looks. Delete it any time.\n\n" +
-      "Tell Muse in chat what happened today — words, voice, or a picture. " +
-      "Muse writes it for you and it arrives here as a Draft by itself. You edit any word, crop the picture, then tap Keep.\n\n" +
+      "Tell Angi in chat what happened today — words, voice, or a picture. " +
+      "Angi writes it for you and it arrives here as a Draft by itself. You edit any word, then tap Keep. Pictures you send Angi arrive in that day too — and you can add many pictures yourself in Today or Writing.\n\n" +
       "You can also write yourself with ＋ New.",
     image: null, caption: "", createdAt: Date.now(), editedAt: Date.now(),
   });
@@ -98,7 +100,7 @@ let currentTab = "today";
 let viewDate = kabulToday();       // Today tab date (today or yesterday)
 let day = null;                    // current daily entry
 let editorId = null;               // writing being edited (null = new unsaved)
-let editorImage = null;            // dataURL or null
+let editorImage = null;            // legacy first-picture mirror
 let editorReturn = "writing";      // where editor back goes: writing | day
 let saveTimer = null;
 let calMonth = kabulToday().slice(0, 7); // Beautiful Days month shown
@@ -212,6 +214,7 @@ async function loadDay(dateStr) {
   paintScale("energyScale", day.energy || 0);
   paintScale("moodScale", day.mood || 0);
   paintHabits(); paintRing();
+  paintGallery($("todayGallery"), dateStr, true);
 }
 function bindToday() {
   buildScale("energyScale", "energy");
@@ -238,6 +241,11 @@ function bindToday() {
   $("segToday").onclick = () => loadDay(kabulToday());
   $("segYesterday").onclick = () => loadDay(addDays(kabulToday(), -1));
   $("manageHabitsBtn").onclick = openHabitsSheet;
+  $("todayAddPicBtn").onclick = () => $("todayPicInput").click();
+  $("todayPicInput").addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])]; e.target.value = "";
+    if (files.length) await addPictureFiles(files, viewDate, () => paintGallery($("todayGallery"), viewDate, true));
+  });
 }
 
 /* ---------- Habits sheet ---------- */
@@ -299,8 +307,201 @@ function bindHabitsSheet() {
   $("habitsDoneBtn").onclick = () => history.back();
 }
 
+/* ---------- Pictures: many per day (v6) ----------
+   A picture belongs to a DATE, so Today, Writing and Beautiful Days
+   all show the same gallery. Stored compressed in IndexedDB.
+   First picture = calendar thumbnail / cover. Reorder changes cover. */
+const PIC_MAX_PER_DAY = 40;
+async function picturesForDate(date) {
+  return (await dbAll("pictures")).filter((x) => x.date === date)
+    .sort((a, b) => (a.sort - b.sort) || (a.createdAt - b.createdAt));
+}
+async function migrateLegacyPictures() {
+  // Old single image-of-day (writings.image) joins the gallery. The old
+  // field is kept untouched, and migrated ids are remembered so a picture
+  // Zain deletes never resurrects.
+  const meta = await dbGet("meta", "migratedPicWritings");
+  const done = new Set(meta ? meta.value : []);
+  let changed = false;
+  for (const w of await dbAll("writings")) {
+    if (w.image && !done.has(w.id)) {
+      const existing = await picturesForDate(w.date);
+      await dbPut("pictures", {
+        id: "legacy-" + w.id, date: w.date, src: w.image,
+        caption: w.caption || "", sort: existing.length ? Math.min(...existing.map((x) => x.sort)) - 1 : 0,
+        source: "zain", serverId: null, createdAt: w.createdAt || Date.now(),
+      });
+      done.add(w.id); changed = true;
+    }
+  }
+  if (changed) await dbPut("meta", { key: "migratedPicWritings", value: [...done] });
+  // Zain order: no "Muse" words visible in Apricity. Rewrite our sample only.
+  const sample = await dbGet("writings", "sample-1");
+  if (sample && sample.sample && /Muse/.test(sample.body || "")) {
+    sample.body = sample.body.replace(/Muse/g, "Angi");
+    await dbPut("writings", sample);
+  }
+}
+function compressPicture(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const MAX = 1600;
+      const scale = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL("image/jpeg", 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("bad picture")); };
+    img.src = url;
+  });
+}
+async function addPictureFiles(files, date, after) {
+  const existing = await picturesForDate(date);
+  let sort = existing.length ? Math.max(...existing.map((x) => x.sort)) + 1 : 0;
+  let added = 0, failed = 0;
+  for (const file of files) {
+    if (existing.length + added >= PIC_MAX_PER_DAY) { toast("This day is full — " + PIC_MAX_PER_DAY + " pictures"); break; }
+    try {
+      const src = await compressPicture(file);
+      await dbPut("pictures", {
+        id: "p" + Date.now() + "-" + added + "-" + Math.random().toString(36).slice(2, 7),
+        date, src, caption: "", sort: sort++, source: "zain", serverId: null,
+        createdAt: Date.now(),
+      });
+      added++;
+    } catch (e) { failed++; }
+  }
+  if (added) { markSaved(); toast(added === 1 ? "Picture added ✓" : added + " pictures added ✓"); }
+  if (failed) toast(failed + " picture(s) could not open");
+  if (after) await after();
+  return added;
+}
+async function paintGallery(el, date, withAdd) {
+  if (!el) return;
+  const pics = await picturesForDate(date);
+  el.innerHTML = "";
+  if (!pics.length && !withAdd) {
+    el.innerHTML = '<p class="galleryEmpty">No pictures this day yet.</p>';
+    return;
+  }
+  pics.forEach((pic, i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "gTile"; b.dataset.picId = pic.id;
+    b.setAttribute("aria-label", "Picture " + (i + 1) + " of " + pics.length);
+    b.innerHTML = `<img src="${pic.src}" alt="">` +
+      (pic.caption ? `<span class="gCap">${esc(pic.caption)}</span>` : "");
+    b.onclick = () => openViewer(date, i);
+    el.appendChild(b);
+  });
+  if (withAdd) {
+    const add = document.createElement("button");
+    add.type = "button"; add.className = "gAdd";
+    add.innerHTML = "<b>＋</b>Add pictures";
+    add.onclick = () => {
+      const input = el.id === "editorGallery" ? $("imageInput") : $("todayPicInput");
+      input.click();
+    };
+    el.appendChild(add);
+  }
+}
+async function refreshGalleries() {
+  if (!$("view-today").classList.contains("hidden"))
+    await paintGallery($("todayGallery"), viewDate, true);
+  if (!$("view-editor").classList.contains("hidden"))
+    await paintGallery($("editorGallery"), $("wDate").value || kabulToday(), true);
+  if (!$("view-day").classList.contains("hidden")) await paintDayPage();
+  if (currentTab === "calendar") paintCalendar();
+}
+/* Full view: swipe / arrows, caption, move (cover = first), delete. */
+let viewer = { date: null, pics: [], index: 0, touchX: null };
+async function openViewer(date, index) {
+  viewer = { date, pics: await picturesForDate(date), index, touchX: null };
+  if (!viewer.pics.length) return;
+  $("picViewer").classList.remove("hidden");
+  history.pushState({ viewer: true }, "");
+  paintViewer();
+}
+function closeViewer() { $("picViewer").classList.add("hidden"); }
+function viewerOpen() { return !$("picViewer").classList.contains("hidden"); }
+function paintViewer() {
+  const pic = viewer.pics[viewer.index];
+  if (!pic) { closeViewer(); return; }
+  $("viewerImg").src = pic.src;
+  $("viewerCount").textContent = (viewer.index + 1) + " / " + viewer.pics.length +
+    (viewer.index === 0 ? " · cover" : "");
+  $("viewerCaption").value = pic.caption || "";
+  $("viewerPrev").disabled = viewer.index === 0;
+  $("viewerNext").disabled = viewer.index >= viewer.pics.length - 1;
+  $("viewerMoveL").disabled = viewer.index === 0;
+  $("viewerMoveR").disabled = viewer.index >= viewer.pics.length - 1;
+}
+async function viewerStep(n) {
+  viewer.index = Math.max(0, Math.min(viewer.pics.length - 1, viewer.index + n));
+  paintViewer();
+}
+async function viewerMove(n) {
+  const a = viewer.pics[viewer.index], b = viewer.pics[viewer.index + n];
+  if (!a || !b) return;
+  const t = a.sort; a.sort = b.sort; b.sort = t;
+  await dbPut("pictures", a); await dbPut("pictures", b);
+  viewer.pics = await picturesForDate(viewer.date);
+  viewer.index += n;
+  paintViewer(); markSaved();
+  if (viewer.index === 0) toast("This is now the cover picture");
+}
+function bindViewer() {
+  $("viewerClose").onclick = () => history.back();
+  $("viewerPrev").onclick = () => viewerStep(-1);
+  $("viewerNext").onclick = () => viewerStep(1);
+  $("viewerMoveL").onclick = () => viewerMove(-1);
+  $("viewerMoveR").onclick = () => viewerMove(1);
+  let capTimer = null;
+  $("viewerCaption").addEventListener("input", (e) => {
+    const pic = viewer.pics[viewer.index];
+    if (!pic) return;
+    pic.caption = e.target.value;
+    clearTimeout(capTimer);
+    capTimer = setTimeout(async () => { await dbPut("pictures", pic); markSaved(); }, 350);
+  });
+  $("viewerDelete").onclick = () => {
+    const pic = viewer.pics[viewer.index];
+    if (!pic) return;
+    askConfirm("Delete this picture?",
+      "It will be removed from this day. This cannot be undone.",
+      async () => {
+        await dbDel("pictures", pic.id);
+        if (pic.serverId) roadDeletePicture(pic.serverId);
+        viewer.pics = await picturesForDate(viewer.date);
+        viewer.index = Math.max(0, Math.min(viewer.index, viewer.pics.length - 1));
+        markSaved(); toast("Picture deleted");
+        history.back(); // close confirm sheet
+        if (!viewer.pics.length) setTimeout(() => history.back(), 60); // close viewer
+        else paintViewer();
+        refreshGalleries();
+      });
+  };
+  const stage = document.querySelector(".viewerStage");
+  stage.addEventListener("touchstart", (e) => { viewer.touchX = e.touches[0].clientX; }, { passive: true });
+  stage.addEventListener("touchend", (e) => {
+    if (viewer.touchX === null) return;
+    const dx = e.changedTouches[0].clientX - viewer.touchX;
+    viewer.touchX = null;
+    if (Math.abs(dx) > 48) viewerStep(dx < 0 ? 1 : -1);
+  }, { passive: true });
+}
+
 /* ---------- Writing ---------- */
 async function paintWritingList() {
+  const picByDate = new Map();
+  for (const pic of (await dbAll("pictures")).sort((a, b) => a.sort - b.sort))
+    if (!picByDate.has(pic.date)) picByDate.set(pic.date, pic.src);
   const all = (await dbAll("writings"))
     .sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   const wrap = $("writingList");
@@ -311,15 +512,16 @@ async function paintWritingList() {
     card.type = "button";
     card.className = "wCard";
     card.dataset.writingId = w.id;
-    const thumb = w.image
-      ? `<img class="wThumb" src="${w.image}" alt="">`
+    const thumbSrc = picByDate.get(w.date) || w.image;
+    const thumb = thumbSrc
+      ? `<img class="wThumb" src="${thumbSrc}" alt="">`
       : `<span class="wThumbEmpty">✎</span>`;
     const pill = w.sample
       ? '<span class="pill sample">Sample</span>'
       : w.status === "kept"
         ? '<span class="pill kept">Kept ✓</span>'
         : w.source === "muse"
-          ? '<span class="pill Muse">From Muse · Draft</span>'
+          ? '<span class="pill angi">Draft</span>'
           : '<span class="pill draft">Draft</span>';
     card.innerHTML = `${thumb}
       <span class="wMeta">
@@ -356,8 +558,7 @@ async function openEditor(id, presetDate = null, returnTo = "writing") {
   $("wTitle").value = w ? (w.title || "") : "";
   $("wDate").value = w ? w.date : (presetDate || kabulToday());
   $("wBody").value = w ? (w.body || "") : "";
-  $("wCaption").value = w ? (w.caption || "") : "";
-  paintEditorImage();
+  await paintGallery($("editorGallery"), $("wDate").value || kabulToday(), true);
   paintEditorStatus(w ? w.status : "draft", w && w.sample);
   showView("editor");
   history.pushState({ editor: editorId || "new" }, "");
@@ -367,22 +568,6 @@ function paintEditorStatus(status, sample) {
   el.textContent = sample ? "Sample" : status === "kept" ? "Kept ✓" : "Draft";
   el.className = "pill " + (sample ? "sample" : status === "kept" ? "kept" : "draft");
 }
-function paintEditorImage() {
-  const img = $("wImage");
-  if (editorImage) {
-    img.src = editorImage;
-    img.classList.remove("hidden");
-    $("wImageEmpty").classList.add("hidden");
-    $("removeImageBtn").classList.remove("hidden");
-    $("pickImageBtn").textContent = "Replace picture";
-  } else {
-    img.removeAttribute("src");
-    img.classList.add("hidden");
-    $("wImageEmpty").classList.remove("hidden");
-    $("removeImageBtn").classList.add("hidden");
-    $("pickImageBtn").textContent = "Pick picture";
-  }
-}
 async function saveWriting(status) {
   const now = Date.now();
   const existing = editorId ? await dbGet("writings", editorId) : null;
@@ -391,8 +576,8 @@ async function saveWriting(status) {
     date: $("wDate").value || kabulToday(),
     title: $("wTitle").value.trim(),
     body: $("wBody").value,
-    caption: $("wCaption").value.trim(),
-    image: editorImage,
+    caption: "",
+    image: null,
     status,
     source: existing ? (existing.source || "zain") : "zain",
     serverId: existing ? (existing.serverId || null) : null,
@@ -401,6 +586,9 @@ async function saveWriting(status) {
     createdAt: existing ? existing.createdAt : now,
     editedAt: now,
   };
+  const dayPics = await picturesForDate(w.date);
+  if (dayPics.length) { w.image = dayPics[0].src; w.caption = dayPics[0].caption || ""; }
+  else if (existing && existing.image) { w.image = existing.image; w.caption = existing.caption || ""; }
   if (!w.title && !w.body.trim() && !w.image) {
     toast("Write something first");
     return null;
@@ -445,17 +633,14 @@ function bindWriting() {
       });
   };
   $("pickImageBtn").onclick = () => $("imageInput").click();
-  $("removeImageBtn").onclick = () => { editorImage = null; paintEditorImage(); };
-  $("imageInput").addEventListener("change", (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => openCrop(img, url);
-    img.onerror = () => toast("That picture could not open");
-    img.src = url;
+  $("imageInput").addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])]; e.target.value = "";
+    if (!files.length) return;
+    const date = $("wDate").value || kabulToday();
+    await addPictureFiles(files, date, () => paintGallery($("editorGallery"), date, true));
   });
+  $("wDate").addEventListener("change", () =>
+    paintGallery($("editorGallery"), $("wDate").value || kabulToday(), true));
   $("confirmCancel").onclick = () => history.back();
   $("confirmYes").onclick = async () => {
     const fn = confirmAction;
@@ -538,7 +723,6 @@ function bindCrop() {
   $("cropCancel").onclick = () => history.back();
   $("cropApply").onclick = () => {
     editorImage = canvas.toDataURL("image/jpeg", 0.85);
-    paintEditorImage();
     if (crop.url) URL.revokeObjectURL(crop.url);
     toast("Picture ready — Save or Keep");
     history.back();
@@ -562,7 +746,11 @@ async function paintCalendar() {
   $("calMonthLabel").textContent = monthLabel(calMonth);
   const [days, writings] = await Promise.all([dbAll("days"), dbAll("writings")]);
   const dayMap = new Map(days.map((d) => [d.date, d]));
-  const imgMap = new Map(), writeSet = new Set();
+  const imgMap = new Map(), writeSet = new Set(), picCount = new Map();
+  for (const pic of (await dbAll("pictures")).sort((a, b) => a.sort - b.sort)) {
+    picCount.set(pic.date, (picCount.get(pic.date) || 0) + 1);
+    if (!imgMap.has(pic.date)) imgMap.set(pic.date, pic.src);
+  }
   for (const w of writings) {
     writeSet.add(w.date);
     if (w.image && !imgMap.has(w.date)) imgMap.set(w.date, w.image);
@@ -591,7 +779,7 @@ async function paintCalendar() {
       (date === today ? " today" : "") +
       (date > today ? " future" : "") +
       (img ? " hasImage" : "") +
-      (rec || writeSet.has(date) ? " recorded" : "");
+      (rec || writeSet.has(date) || picCount.has(date) ? " recorded" : "");
     cell.dataset.date = date;
     cell.setAttribute("aria-label", weekdayName(date) + " " + prettyDate(date));
     const bar = rec && sched.length && date <= today
@@ -600,9 +788,11 @@ async function paintCalendar() {
       ? `<span class="calMood" style="background:${moodColor(rec.mood)}"></span>` : "";
     const pen = !img && writeSet.has(date) ? '<span class="calPen">✎</span>' : "";
     const plan = date > today && rec && rec.mainStep ? '<span class="calPlan"></span>' : "";
+    const count = picCount.get(date) || 0;
     cell.innerHTML =
       (img ? `<img class="calImg" src="${img}" alt="">` : "") +
       `<span class="calNum">${n}</span>${pen}${plan}` +
+      (count > 1 ? `<span class="calCount">${count}</span>` : "") +
       `<span class="calFoot">${dot}${bar}</span>`;
     cell.onclick = () => openDayPage(date);
     grid.appendChild(cell);
@@ -641,17 +831,21 @@ async function paintDayPage() {
     .filter((w) => w.date === date)
     .sort((a, b) => a.createdAt - b.createdAt);
   const hero = writings.find((w) => w.image);
+  const dayPics = await picturesForDate(date);
   const sched = scheduledHabits(date);
   const resting = habits.filter((h) => !h.archived && h.days && !h.days.includes(weekdayOf(date)));
   const doneCount = rec ? sched.filter((h) => rec.habitsDone && rec.habitsDone[h.id]).length : 0;
-  const anything = dayHasAnything(rec, writings);
+  const anything = dayHasAnything(rec, writings) || dayPics.length > 0;
 
   let html = `<div class="dayPageHead">
       <div class="dayWeekday">${esc(weekdayName(date))}</div>
       <div class="dayDate">${esc(prettyDate(date))} · Kabul</div>
     </div>`;
 
-  if (hero) {
+  if (dayPics.length) {
+    html += `<section class="dayCard dayGalleryCard"><h2>Pictures · ${dayPics.length}</h2>
+      <div id="dayGallery" class="gallery"></div></section>`;
+  } else if (hero) {
     html += `<figure class="dayHero"><img src="${hero.image}" alt="">
       ${hero.caption ? `<figcaption>${esc(hero.caption)}</figcaption>` : ""}</figure>`;
   }
@@ -680,8 +874,8 @@ async function paintDayPage() {
       : '<span class="pill draft">Draft</span>';
     html += `<article class="dayCard">
       <div class="dayCardHead"><h2>${esc(w.title || "Untitled day")}</h2>${pill}</div>
-      ${w.image && w !== hero ? `<img class="dayCardImg" src="${w.image}" alt="">` : ""}
-      ${w.caption && w !== hero ? `<p class="note">${esc(w.caption)}</p>` : ""}
+      ${w.image && w !== hero && !dayPics.length ? `<img class="dayCardImg" src="${w.image}" alt="">` : ""}
+      ${w.caption && w !== hero && !dayPics.length ? `<p class="note">${esc(w.caption)}</p>` : ""}
       <p class="dayBody">${esc(w.body || "")}</p>
       <button type="button" class="softBtn" data-act="editWriting" data-id="${esc(w.id)}">Edit writing</button>
     </article>`;
@@ -734,6 +928,10 @@ async function paintDayPage() {
   </div>`;
 
   $("dayPageBody").innerHTML = html;
+  if (dayPics.length) paintGallery($("dayGallery"), date, true).then(() => {
+    const add = $("dayGallery").querySelector(".gAdd");
+    if (add) add.onclick = () => openEditor(null, date, "day");
+  });
   $("dayEditBox").classList.add("hidden");
   $("dayEditBox").innerHTML = "";
   $("dayPageBody").querySelectorAll("[data-act]").forEach((b) => {
@@ -829,7 +1027,7 @@ function bindCalendar() {
 }
 
 
-/* ---------- Muse Writing road (v5) ----------
+/* ---------- Writing road (v5) ----------
    Private DB functions only. Phone key below is a restricted database role:
    it can execute apricity_* functions and nothing else — no table reads.
    Drafts open only with Zain's PIN (setup once) -> token kept on this phone. */
@@ -912,22 +1110,18 @@ function roadCard(html) {
 }
 async function roadPaintCard() {
   const tok = await roadToken();
-  if (tok) {
-    roadCard('<p class="roadState" style="margin:0">🌻 <b>Muse road connected.</b> ' +
-      'Tell Muse about your day — the Draft arrives here by itself.</p>');
-    return;
-  }
+  if (tok) { roadCard(""); return; } // connected: clean page, nothing extra
   let setupDone = null;
   try { setupDone = (await roadRpc("apricity_ping", [])).setupDone; } catch (e) { /* offline */ }
   if (setupDone === null) {
-    roadCard('<h3>🌻 Muse Writing road</h3><p class="note">No internet right now. ' +
+    roadCard('<h3>🌻 Writing road</h3><p class="note">No internet right now. ' +
       'Open Apricity again when internet is back to connect.</p>');
     return;
   }
   if (!setupDone) {
-    roadCard('<h3>🌻 Connect Muse drafts</h3>' +
-      '<p class="note">One time only. Enter the setup code Muse gave you, and choose your 6-digit PIN. ' +
-      'After this, Muse drafts arrive here by themselves — no copy-paste.</p>' +
+    roadCard('<h3>🌻 Connect your drafts</h3>' +
+      '<p class="note">One time only. Enter the setup code Angi gave you, and choose your 6-digit PIN. ' +
+      'After this, Angi drafts arrive here by themselves — no copy-paste.</p>' +
       '<label class="field"><span>Setup code</span>' +
       '<input id="roadCode" type="text" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX"></label>' +
       '<label class="field"><span>Your 6-digit PIN</span>' +
@@ -942,7 +1136,7 @@ async function roadPaintCard() {
         const r = await roadRpc("apricity_setup", [code, pin]);
         if (r.ok) {
           await dbPut("meta", { key: "roadToken", value: r.token });
-          toast("Muse road connected 🌻");
+          toast("Writing road connected 🌻");
           await roadCheck(true);
         } else {
           $("roadMsg").textContent = r.error === "wrong-code" ? "That setup code is not right. Check it and try again."
@@ -953,7 +1147,7 @@ async function roadPaintCard() {
       } catch (e) { $("roadMsg").textContent = "No internet. Try again when internet is back."; }
     };
   } else {
-    roadCard('<h3>🌻 Muse drafts</h3>' +
+    roadCard('<h3>🌻 Angi drafts</h3>' +
       '<p class="note">Enter your PIN once on this phone. Drafts then arrive here by themselves.</p>' +
       '<label class="field"><span>Your 6-digit PIN</span>' +
       '<input id="roadPin" type="password" inputmode="numeric" maxlength="6" placeholder="••••••"></label>' +
@@ -965,7 +1159,7 @@ async function roadPaintCard() {
         const r = await roadRpc("apricity_login", [$("roadPin").value.trim()]);
         if (r.ok) {
           await dbPut("meta", { key: "roadToken", value: r.token });
-          toast("Muse road connected 🌻");
+          toast("Writing road connected 🌻");
           await roadCheck(true);
         } else {
           $("roadMsg").textContent = r.error === "wrong-pin" ? "That PIN is not right."
@@ -975,6 +1169,42 @@ async function roadPaintCard() {
       } catch (e) { $("roadMsg").textContent = "No internet. Try again when internet is back."; }
     };
   }
+}
+async function roadDeletePicture(serverId) {
+  try {
+    const tok = await roadToken();
+    if (tok) await roadRpc("apricity_delete_picture", [tok, serverId]);
+  } catch (e) { /* local delete already done; server copy stays private */ }
+}
+async function roadFetchPictures(tok) {
+  // Pictures Muse attached to a day arrive here, PIN-gated, never public.
+  let added = 0;
+  for (let round = 0; round < 4; round++) {
+    const meta = await dbGet("meta", "roadPicLast");
+    const since = meta ? meta.value : 0;
+    const r = await roadRpc("apricity_fetch_pictures", [tok, since]);
+    if (!r.ok) return added;
+    const pics = r.pictures || [];
+    if (!pics.length) break;
+    let last = since;
+    for (const pic of pics) {
+      last = Math.max(last, pic.id);
+      const localId = "srvpic-" + pic.id;
+      if (await dbGet("pictures", localId)) continue;
+      const existing = await picturesForDate(pic.date);
+      await dbPut("pictures", {
+        id: localId, serverId: pic.id, date: pic.date,
+        src: "data:" + (pic.mime || "image/jpeg") + ";base64," + pic.data,
+        caption: pic.caption || "",
+        sort: existing.length ? Math.max(...existing.map((x) => x.sort)) + 1 : 0,
+        source: "muse", createdAt: Date.now(),
+      });
+      added++;
+    }
+    await dbPut("meta", { key: "roadPicLast", value: last });
+    if (pics.length < 6) break;
+  }
+  return added;
 }
 async function roadCheck(force) {
   if (roadBusy) return;
@@ -990,8 +1220,15 @@ async function roadCheck(force) {
       return;
     }
     const added = await roadMerge(r.drafts || []);
+    let picsAdded = 0;
+    try { picsAdded = await roadFetchPictures(tok); } catch (e) { /* next check retries */ }
     if (added > 0) {
-      toast(added === 1 ? "New Draft from Muse 🌻" : added + " new Drafts from Muse 🌻");
+      toast(added === 1 ? "New Draft from Angi 🌻" : added + " new Drafts from Angi 🌻");
+      if (currentTab === "writing") paintWritingList();
+    }
+    if (picsAdded > 0) {
+      toast(picsAdded === 1 ? "New picture from Angi 🌻" : picsAdded + " new pictures from Angi 🌻");
+      refreshGalleries();
       if (currentTab === "writing") paintWritingList();
     }
   } catch (e) { /* offline: drafts already on phone stay; next open/online retries */ }
@@ -1125,7 +1362,7 @@ function bindMenu() {
     const data = {
       app: "Apricity", version: VERSION, exportedAt: new Date().toISOString(),
       days: await dbAll("days"), habits: await dbAll("habits"),
-      writings: await dbAll("writings"),
+      writings: await dbAll("writings"), pictures: await dbAll("pictures"),
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
@@ -1155,6 +1392,7 @@ function bindNav() {
   $("sheetBackdrop").onclick = () => history.back();
   window.addEventListener("popstate", async () => {
     if (anySheetOpen()) { closeSheets(); return; }
+    if (viewerOpen()) { closeViewer(); refreshGalleries(); return; }
     if (!$("view-editor").classList.contains("hidden")) {
       if (editorReturn === "day") {
         await paintDayPage();
@@ -1177,8 +1415,9 @@ function bindNav() {
   try {
     await openDb();
     await seedIfNeeded();
+    await migrateLegacyPictures();
     await refreshHabits();
-    bindToday(); bindHabitsSheet(); bindWriting(); bindCrop(); bindCalendar();
+    bindToday(); bindHabitsSheet(); bindWriting(); bindCrop(); bindCalendar(); bindViewer();
     bindInstall(); bindMenu(); bindNav(); bindRoad();
     await loadDay(kabulToday());
     history.replaceState({ tab: "today" }, "");

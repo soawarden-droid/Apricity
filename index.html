@@ -88,6 +88,13 @@
       <div id="habitList"></div>
       <p id="habitNote" class="note"></p>
 
+      <div class="sectionHead">
+        <h2>Pictures of today</h2>
+        <button id="todayAddPicBtn" type="button" class="quietBtn">＋ Add pictures</button>
+      </div>
+      <div id="todayGallery" class="gallery"></div>
+      <input id="todayPicInput" type="file" accept="image/*" multiple class="hidden">
+
       <div class="field">
         <span>Mood</span>
         <div class="scale" id="moodScale"></div>
@@ -113,7 +120,7 @@
         <input id="tomorrowStep" type="text" placeholder="One step, not ten…" autocomplete="off">
       </label>
 
-      <p class="footNote">Saved on this phone. Muse drafts wait in Writing — export a backup from the Z menu.</p>
+      <p class="footNote">Saved on this phone. Angi drafts wait in Writing — export a backup from the Z menu.</p>
     </section>
 
     <!-- WRITING -->
@@ -121,7 +128,6 @@
       <div class="sectionHead big">
         <div>
           <h1>Writing</h1>
-          <p class="sub">Tell Muse what happened today — its Draft arrives here by itself. Edit any word, then tap Keep. You can also write yourself.</p>
         </div>
         <button id="newWritingBtn" type="button" class="primaryBtn">＋ New</button>
       </div>
@@ -146,21 +152,14 @@
       </label>
 
       <div class="field">
-        <span>Image of the day</span>
-        <div id="wImageBox" class="imageBox">
-          <img id="wImage" alt="" class="hidden">
-          <div id="wImageEmpty">No picture yet</div>
-        </div>
+        <span>Pictures of this day</span>
+        <div id="editorGallery" class="gallery"></div>
         <div class="btnRow">
-          <button id="pickImageBtn" type="button" class="softBtn">Pick picture</button>
-          <button id="removeImageBtn" type="button" class="softBtn danger hidden">Remove</button>
+          <button id="pickImageBtn" type="button" class="softBtn">＋ Add pictures</button>
         </div>
-        <input id="imageInput" type="file" accept="image/*" class="hidden">
+        <p class="note">Add many at once. Tap a picture to see it big, write its caption, move it, or delete it.</p>
+        <input id="imageInput" type="file" accept="image/*" multiple class="hidden">
       </div>
-      <label class="field">
-        <span>Caption</span>
-        <input id="wCaption" type="text" placeholder="One line under the picture…" autocomplete="off">
-      </label>
 
       <label class="field">
         <span>The writing</span>
@@ -205,7 +204,7 @@
         <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
       </div>
       <div id="calGrid" class="calGrid"></div>
-      <p class="note calLegend">Gold ring = today · dot = mood · small bar = habits done · picture = image of the day</p>
+      <p class="note calLegend">Gold ring = today · dot = mood · small bar = habits done · picture = first picture of the day</p>
     </section>
 
     <!-- DAY PAGE — EVERYTHING OF ONE DAY -->
@@ -234,7 +233,7 @@
       </div>
     </section>
 
-    <footer id="versionFoot">Apricity · v5 · Muse Writing road</footer>
+    <footer id="versionFoot">Apricity · v6</footer>
   </main>
 
   <nav id="tabbar" aria-label="Sections">
@@ -290,10 +289,28 @@
 </div>
 
 <div id="menuSheet" class="sheet hidden" role="dialog" aria-modal="true">
-  <h3>Apricity · v5</h3>
-  <p class="note">Your days save on this phone (IndexedDB). Muse drafts arrive through your private Writing road — only your PIN opens them. Export a backup so your days are safe.</p>
+  <h3>Apricity · v6</h3>
+  <p class="note">Your days save on this phone (IndexedDB). Angi drafts arrive through your private Writing road — only your PIN opens them. Export a backup so your days are safe.</p>
   <button id="exportBtn" type="button" class="softBtn wide">Export backup (JSON)</button>
   <button id="menuCloseBtn" type="button" class="softBtn wide">Close</button>
+</div>
+
+<div id="picViewer" class="hidden" role="dialog" aria-modal="true" aria-label="Picture">
+  <div class="viewerTop">
+    <button id="viewerClose" type="button" aria-label="Close picture">✕</button>
+    <span id="viewerCount"></span>
+    <button id="viewerDelete" type="button">Delete</button>
+  </div>
+  <div class="viewerStage">
+    <button id="viewerPrev" type="button" aria-label="Previous picture">‹</button>
+    <img id="viewerImg" alt="">
+    <button id="viewerNext" type="button" aria-label="Next picture">›</button>
+  </div>
+  <input id="viewerCaption" type="text" placeholder="Caption — one line for this picture…" autocomplete="off">
+  <div class="viewerMove">
+    <button id="viewerMoveL" type="button">← Move earlier</button>
+    <button id="viewerMoveR" type="button">Move later →</button>
+  </div>
 </div>
 
 <div id="toast" class="hidden"></div>

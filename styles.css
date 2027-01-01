@@ -244,10 +244,10 @@ h3{font-size:19px; margin:0 0 6px}
 .tab.on{color:var(--ink)}
 .tab.on svg{stroke:var(--gold)}
 
-#sheetBackdrop{position:fixed; inset:0; background:rgba(0,0,0,.42); z-index:40}
+#sheetBackdrop{position:fixed; inset:0; background:rgba(0,0,0,.42); z-index:80}
 .sheet{
-  position:fixed; left:50%; transform:translateX(-50%); bottom:0; z-index:50;
-  width:100%; max-width:560px; max-height:88dvh; overflow-y:auto;
+  position:fixed; left:50%; transform:translateX(-50%); bottom:0; z-index:90;
+  width:100%; max-width:560px; max-height:88dvh; overflow-y:auto; z-index:90;
   background:#fff; border-radius:26px 26px 0 0; padding:22px 20px calc(20px + env(safe-area-inset-bottom));
   box-shadow:0 -12px 40px rgba(0,0,0,.18);
 }
@@ -259,7 +259,7 @@ h3{font-size:19px; margin:0 0 6px}
 #cropCanvas{width:100%; display:block; border-radius:16px; background:#111; touch-action:none; margin-top:12px}
 input[type=range]{width:100%; accent-color:var(--gold); height:36px}
 #toast{
-  position:fixed; left:50%; transform:translateX(-50%); bottom:104px; z-index:60;
+  position:fixed; left:50%; transform:translateX(-50%); bottom:104px; z-index:95;
   background:var(--ink); color:#fff; padding:11px 18px; border-radius:999px;
   font-size:14px; font-weight:600; box-shadow:0 8px 24px rgba(0,0,0,.25);
   max-width:90vw; text-align:center;
@@ -283,7 +283,7 @@ input[type=range]{width:100%; accent-color:var(--gold); height:36px}
   #toast{background:#f2f2f2; color:#111}
 }
 
-/* v5 Muse Writing road */
+/* v5 Writing road */
 .roadCard{border:1px solid var(--gold); background:var(--goldSoft); border-radius:18px;
   padding:16px; margin:14px 0 4px}
 .roadCard h3{font-size:16px}
@@ -293,4 +293,37 @@ input[type=range]{width:100%; accent-color:var(--gold); height:36px}
 .roadCard .primaryBtn{width:100%; margin-top:12px; padding:13px}
 .roadState{font-size:13px; color:var(--muted); margin:10px 2px 0}
 .roadState b{color:var(--ok)}
-.pill.Muse{background:#111; color:#f5c542}
+.pill.angi{background:#111; color:#f5c542}
+
+/* v6 many pictures */
+.gallery{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.gallery:empty{display:none}
+.gTile{position:relative;aspect-ratio:1;border-radius:14px;overflow:hidden;padding:0;background:var(--soft);border:1px solid var(--line)}
+.gTile img{width:100%;height:100%;object-fit:cover;display:block}
+.gTile .gCap{position:absolute;left:0;right:0;bottom:0;padding:14px 8px 6px;color:#fff;font-size:11px;
+  text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  background:linear-gradient(transparent,rgba(0,0,0,.55))}
+.gAdd{aspect-ratio:1;border:1.5px dashed #c9c9c9;border-radius:14px;color:var(--muted);
+  font-size:13px;font-weight:650;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:var(--soft)}
+.gAdd b{font-size:24px;color:var(--gold);line-height:1}
+.galleryEmpty{grid-column:1/-1;color:var(--muted);font-size:13px;padding:14px 2px}
+.calCount{position:absolute;bottom:5px;right:6px;z-index:2;background:rgba(0,0,0,.55);color:#fff;
+  font-size:10px;font-weight:750;padding:1px 6px;border-radius:99px}
+.dayGalleryCard .gallery{margin-top:4px}
+#picViewer{position:fixed;inset:0;z-index:70;background:#0b0b0b;color:#fff;display:flex;flex-direction:column;
+  padding:calc(10px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom))}
+.viewerTop{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.viewerTop button{color:#fff;font-size:15px;font-weight:650;padding:10px 6px}
+#viewerDelete{color:#ff9d97}
+#viewerCount{color:#bbb;font-size:13px;font-weight:650}
+.viewerStage{flex:1;display:flex;align-items:center;gap:4px;min-height:0}
+.viewerStage img{flex:1;min-width:0;max-height:100%;object-fit:contain;border-radius:12px}
+.viewerStage>button{color:#fff;font-size:34px;padding:18px 6px;flex:none}
+.viewerStage>button:disabled{opacity:.25}
+#viewerCaption{width:100%;padding:13px 15px;border:1px solid #333;border-radius:14px;
+  background:#171717;color:#fff;font-size:16px;outline:none;margin-top:10px}
+#viewerCaption:focus{border-color:var(--gold)}
+.viewerMove{display:flex;gap:10px;margin-top:10px}
+.viewerMove button{flex:1;color:#ddd;border:1px solid #333;border-radius:999px;padding:11px;font-weight:650;font-size:14px}
+.viewerMove button:disabled{opacity:.3}
+@media (prefers-color-scheme:dark){.gAdd{border-color:#3a3a3a}}
